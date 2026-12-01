@@ -1,0 +1,169 @@
+# Architecture decisions
+
+Status: accepted
+Date: 2026-12-01
+Scope: `tpm-fde-doctor`
+
+This is an ADR-style record of the decisions behind the current design. It is
+intended to be updated when a decision changes, not rewritten to hide history.
+
+## Context
+
+Fresh CachyOS installs already provide LUKS2, Secure Boot tooling, TPM 2.0, and
+a Limine/mkinitcpio setup, but the pieces are not wired together by default.
+The user must know about `systemd-cryptenroll`, PCR selection, the token plugin,
+the initramfs hooks, the root reference, recovery keys, and re-enrollment after
+updates. The goal is a small tool that diagnoses this state and prints the exact
+next commands without risking the disk.
+
+## Decision records
+
+### ADR-001 — Read-only diagnostic first
+
+**Decision.** The tool never enrolls, converts, edits, or wipes. It only reads
+state and prints commands.
+
+**Why.** A wrong `systemd-cryptenroll --wipe-slot` or bootloader edit can lock
+the user out. Diagnosis is useful before automation. A future `--fix` mode, if
+added, must be explicit and separately reviewed.
+
+### ADR-002 — Bash + coreutils, zero runtime dependencies
+
+**Decision.** Implement as a single Bash script using tools already present on
+Arch/CachyOS (`lsblk`, `findmnt`, `cryptsetup`, `systemd-cryptenroll`, `sbctl`,
+`bootctl`, `mokutil`).
+
+**Why.** A rescue/diagnostic tool should run on a minimal or partially broken
+system. Bash is always present and the script is easy to audit. This decision is
+revisited in the Python discussion below.
+
+### ADR-003 — Auto-detect the root LUKS device with raw `lsblk`
+
+**Decision.** Walk the device ancestry with `lsblk -rsno NAME,TYPE -p`, then fall
+back to `cryptsetup status` or `lsblk -rno PKNAME`. Allow `--device` as an
+override.
+
+**Why.** Hard-coding `/dev/nvme0n1p2` is fragile and wrong on many systems. A
+real bug was found during validation: `lsblk` tree characters (`├─`/`└─`) were
+being included in the device name because `-r` was missing. The harness now
+emulates tree characters unless `-r` is used.
+
+### ADR-004 — Secure Boot first, PCR 7
+
+**Decision.** Treat Secure Boot in user mode as a prerequisite, recommend PCR 7,
+and warn about PCR 0/1.
+
+**Why.** Enrolling PCR 7 while Secure Boot is off would let a rogue boot medium
+unlock the volume. PCRs 0/1 change on firmware updates and hardware changes and
+cause avoidable re-enrollment.
+
+### ADR-005 — Model systemd ≥ 255 automatic token activation
+
+**Decision.** Treat `tpm2-device=auto` as optional when a token is enrolled,
+systemd ≥ 255 is present, and the `systemd-tpm2` token plugin is installed.
+
+**Why.** Since systemd 255, `systemd-cryptsetup` tries LUKS2 token plugins when
+no key file is configured. Fresh CachyOS 2026 ships systemd 262, which is why a
+token “just works” after enrollment without a cmdline edit. The explicit option
+is still required on older systemd or when the plugin is missing.
+
+### ADR-006 — Support mkinitcpio and dracut
+
+**Decision.** Check mkinitcpio `systemd` + `sd-encrypt`, and dracut `tpm2-tss` +
+`libcryptsetup-token-systemd-tpm2.so`. Detect the generator from installed
+packages and config files.
+
+**Why.** CachyOS defaults to mkinitcpio, but btrfs snapshot workflows commonly
+switch to `limine-dracut`. The two paths need different diagnostics and rebuild
+commands (`limine-mkinitcpio` vs `limine-dracut`).
+
+### ADR-007 — Warn on mkinitcpio ≥ 42
+
+**Decision.** Emit a warning when mkinitcpio ≥ 42 is combined with the systemd
+hook and a TPM2 token or unknown token state.
+
+**Why.** Arch news (2026-09-22): mkinitcpio 42 changed PCRs 0–7, 9 and 12–14.
+Tokens created before the update can stop unlocking. The warning is not a hard
+failure because the tool cannot know whether the token was already re-enrolled;
+`--test-unlock` resolves that.
+
+### ADR-008 — Sudo passthrough by default
+
+**Decision.** Run `sudo -v` once on the terminal, then `sudo -n`. Make
+`--askpass` opt-in and provide `--no-sudo`.
+
+**Why.** `sudo -A` without a working askpass helper was the main source of noisy
+failures on fresh installs and over SSH. Passthrough works with `ssh -t` and
+does not require ksshaskpass. Skipped privileged checks are reported as `SKIP`,
+not as fake failures.
+
+### ADR-009 — Status and exit-code model
+
+**Decision.** Use `OK`, `WARN`, `FAIL`, `SKIP`; exit `0` only when there are no
+failures, `1` on failures, `2` on usage errors. Do not claim “all passed” when
+checks were skipped.
+
+**Why.** Automation and humans need to distinguish “healthy”, “needs work”, and
+“not verified”. Treating a skipped check as success would be misleading.
+
+### ADR-010 — Offline fake-environment harness
+
+**Decision.** Test with a self-contained Bash harness that fabricates a PATH,
+systemd/mkinitcpio versions, LUKS/TPM/bootloader output, and config files.
+
+**Why.** The checks are destructive to reproduce on real disks. The harness runs
+anywhere, needs no root, and covers 85 assertions, including legacy systemd,
+dracut, crypttab, mkinitcpio ≥ 42, and the `lsblk` tree-character regression.
+
+### ADR-011 — Hard rename to `tpm-fde-doctor`
+
+**Decision.** Rename the executable from `verify-tpm-fde.sh` to
+`tpm-fde-doctor.sh` and the harness to `test/test-tpm-fde-doctor.sh`. No
+compatibility symlink.
+
+**Why.** “Doctor” communicates diagnosis plus prescription, matches the read-only
+diagnostic behavior, and avoids generic names like `tpm-helper` or the existing
+Canonical `tpm-backed-fde-check` name.
+
+### ADR-012 — Docs split and legacy untracked
+
+**Decision.** Keep `README.md` as an overview and move details into `doc/`.
+Gitignore `legacy/` entirely and keep its inventory in `doc/legacy.md`.
+
+**Why.** The README had grown into a setup guide, troubleshooting manual, and
+reference list. A small README plus focused docs is easier to maintain. The
+legacy files contain hardware-specific history and destructive old commands, so
+they should not be part of the repository; the tracked summary preserves the
+review notes.
+
+### ADR-013 — Stay on Bash for the 2.x line
+
+**Decision.** Continue with Bash for 2.x. Revisit Python when the migration
+triggers in `TODO.md` are met.
+
+**Why.** The tool is mostly orchestration of existing CLI tools; it is
+shellcheck-clean, has 85 offline assertions, and the zero-dependency property is
+valuable for a rescue/diagnostic tool. Python 3.14 is available on the validated
+CachyOS systems, so migration remains feasible, but the rewrite cost and added
+runtime dependency are not justified yet. The triggers are documented in
+`TODO.md` (size, structured `--json` output, PCR policy work, hibernation plus
+multiple distros, or a desire for a `pytest` suite).
+
+## Consequences
+
+- The tool stays auditable and zero-dependency, at the cost of manual parsing
+  and a larger Bash harness.
+- `SKIP` and `WARN` are first-class states; consumers must not treat exit `0`
+  alone as “fully verified”.
+- Legacy scripts cannot be used as-is; they are reference material only.
+- Documentation is split, so links must be kept in sync.
+
+## Open questions
+
+- **Python vs Bash.** See `TODO.md` for the migration trigger. Python 3.14 is
+  available on the validated CachyOS systems, but the zero-dependency property
+  is valuable for a rescue diagnostic.
+- **Hibernation.** Resume/swap checks need additional parsing and hardware
+  testing; see `TODO.md`.
+- **PCR policies.** `--tpm2-public-key` / `systemd-measure` are not validated;
+  the tool focuses on the common PCR 7 token flow.

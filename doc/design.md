@@ -1,0 +1,89 @@
+# Design and checks
+
+`tpm-fde-doctor` is a **read-only** diagnostic. It never enrolls keys, edits
+configs, converts containers, or wipes slots. It answers three questions:
+
+1. Is the current boot chain ready for TPM2-backed LUKS2 unlocking?
+2. If not, exactly what is missing?
+3. Which commands finish the job safely?
+
+The target is Arch-based systems (CachyOS, Arch Linux) with a LUKS2 root,
+mkinitcpio or dracut, and Limine (or a UKI/cmdline setup). GRUB and booster are
+out of scope.
+
+## What is checked
+
+| Check | Pass condition |
+| --- | --- |
+| Root device | Root is on a LUKS device (raw `lsblk`, handles `/dev/mapper`, `/dev/dm-*`, LVM-on-LUKS) |
+| LUKS version | LUKS2, with UUID |
+| Secure Boot | enabled in **user mode** (`sbctl` → `bootctl` → `mokutil`) |
+| TPM | TPM 2.0 enumerated by `systemd-cryptenroll` |
+| TPM2 token | a `tpm2` keyslot exists |
+| Token plugin | `libcryptsetup-token-systemd-tpm2.so` is installed |
+| Root reference | `rd.luks.uuid`/`rd.luks.name`, a matching `/etc/crypttab[.initramfs]` entry, or `root=/dev/mapper/...` |
+| TPM unlock option | explicit `tpm2-device=auto`, **or** automatic token activation |
+| initramfs | mkinitcpio `systemd` + `sd-encrypt`, or dracut `tpm2-tss` + token plugin |
+| mkinitcpio ≥ 42 | warns that PCRs changed and a token may need re-enrollment |
+| Unlock test | opt-in `--test-unlock` verifies the token now |
+
+Config sources: `/proc/cmdline`, `/etc/default/limine`, `/boot/limine.conf`,
+`/etc/kernel/cmdline`, `/etc/kernel/uki.conf`, `/etc/limine-entry-tool.d/*.conf`,
+`/etc/crypttab`, and `/etc/crypttab.initramfs`.
+
+## Automatic token activation (systemd ≥ 255)
+
+Since systemd 255, `systemd-cryptsetup` automatically tries LUKS2 token plugins
+(including `systemd-tpm2`) when **no key file is configured**. This means an
+explicit `rd.luks.options=tpm2-device=auto` is optional on current systems.
+
+The doctor treats the option as satisfied when either:
+
+- `tpm2-device=auto` is present in the cmdline or crypttab, or
+- a token is enrolled, systemd ≥ 255, and the token plugin is installed.
+
+It still recommends the explicit option on systemd < 255 or when the plugin is
+missing.
+
+## initramfs generators
+
+The tool detects the generator from installed packages and config files:
+
+- **mkinitcpio**: `HOOKS` must contain `systemd` and `sd-encrypt`.
+- **dracut**: the config must include `tpm2-tss` and
+  `libcryptsetup-token-systemd-tpm2.so`.
+
+CachyOS rebuilds with `limine-mkinitcpio` or `limine-dracut`.
+
+## mkinitcpio ≥ 42
+
+Arch news (2026-09-22) notes that mkinitcpio 42 adds
+`systemd-pcrosseparator.service`, changing PCRs 0–7, 9 and 12–14. A TPM2 token
+created before that update must be re-enrolled. The doctor emits a warning when
+this combination is detected; `--test-unlock` confirms whether the token still
+works.
+
+## Statuses and exit codes
+
+| Status | Meaning |
+| --- | --- |
+| `OK` | Check passed |
+| `FAIL` | Required prerequisite missing/unusable |
+| `WARN` | Not fatal, but review it (e.g. mkinitcpio ≥ 42, skipped token state) |
+| `SKIP` | Needs root and `--no-sudo` was used |
+
+Exit codes: `0` = no failed checks, `1` = failed checks, `2` = usage error.
+Skipped checks are not failures but prevent an “all good” claim.
+
+## Security model
+
+- PCR 7 is only meaningful when Secure Boot is **enabled in user mode** at
+  enrollment time. Enrolling with Secure Boot off would let a rogue boot medium
+  unlock the volume.
+- Binding only to pre-boot PCRs (0–7) does not protect against a rogue root
+  partition with copied metadata. The ArchWiki describes the PCR 15 +
+  `tpm2-measure-pcr=yes` mitigation for `rd.luks.*` setups.
+- Keep a recovery key offline and keep the passphrase slot. TPM state is fragile
+  across firmware updates, Secure Boot key changes, TPM clears, and initramfs
+  changes.
+- Never use `--wipe-slot=all`. To replace a token use `--wipe-slot=tpm2`.

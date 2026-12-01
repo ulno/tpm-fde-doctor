@@ -1,0 +1,9 @@
+# Temporary downloads / scratch data
+.tmp-systemd/
+
+# Legacy helpers, harnesses, and shell history are kept locally only.
+# The tracked summary lives in doc/legacy.md.
+legacy/
+
+# LUKS header backups must never be committed
+luks-header*.img

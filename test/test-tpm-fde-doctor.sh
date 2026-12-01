@@ -1,0 +1,568 @@
+#!/usr/bin/env bash
+# test-tpm-fde-doctor.sh - offline test harness for tpm-fde-doctor.sh
+#
+# Creates a throw-away fake environment (fake PATH + fake config files) and
+# exercises the diagnostic helper through many scenarios. It never touches the
+# real system and needs only bash + coreutils.
+#
+# Usage: ./test/test-tpm-fde-doctor.sh [-v]
+# Exit:  0 = all tests passed, 1 = at least one failed.
+
+set -uo pipefail
+
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+ROOT_DIR=$(cd -- "$SCRIPT_DIR/.." && pwd)
+SCRIPT="$ROOT_DIR/tpm-fde-doctor.sh"
+BASH_BIN=$(command -v bash)
+VERBOSE=0
+[[ ${1:-} == -v || ${1:-} == --verbose ]] && VERBOSE=1
+
+if [[ ! -f $SCRIPT ]]; then
+    printf 'error: cannot find %s\n' "$SCRIPT" >&2
+    exit 1
+fi
+[[ -n $BASH_BIN ]] || { printf 'error: bash not found\n' >&2; exit 1; }
+
+PASS=0; FAILCOUNT=0
+TMPROOT=$(mktemp -d) || exit 1
+trap 'rm -rf "$TMPROOT"' EXIT
+
+FAKEBIN="$TMPROOT/fakebin"
+FAKEBIN_SB="$TMPROOT/fakebin-sb"
+FAKEBIN_BROKEN_SB="$TMPROOT/fakebin-broken-sb"
+mkdir -p "$FAKEBIN" "$FAKEBIN_SB" "$FAKEBIN_BROKEN_SB"
+touch "$TMPROOT/token-plugin.so"
+
+write_fake() {
+    local path=$1
+    {
+        printf '#!/usr/bin/env bash\n'
+        cat
+    } > "$path"
+    chmod +x "$path"
+}
+
+# --- fake sudo: strips flags and executes the rest -------------------------
+write_fake "$FAKEBIN/sudo" <<'EOF'
+if [[ -n ${FAKE_SUDO_MARKER:-} ]]; then printf '%s\n' "$*" >> "$FAKE_SUDO_MARKER"; fi
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -n|-A|-S|--non-interactive|--askpass) shift ;;
+        -v) exit 0 ;;
+        --) shift; break ;;
+        *) break ;;
+    esac
+done
+[[ $# -eq 0 ]] && exit 0
+FAKE_AS_ROOT=1 exec "$@"
+EOF
+
+# --- fake findmnt ----------------------------------------------------------
+write_fake "$FAKEBIN/findmnt" <<'EOF'
+printf '%s\n' "${FAKE_ROOT_SOURCE:-/dev/mapper/root}"
+EOF
+
+# --- fake lsblk ------------------------------------------------------------
+write_fake "$FAKEBIN/lsblk" <<'EOF'
+raw=0
+for a in "$@"; do
+    case "$a" in
+        -r|-r*) raw=1 ;;
+    esac
+done
+if [[ " $* " == *" PKNAME "* ]]; then
+    printf '%s\n' "${FAKE_PKNAME:-nvme0n1p2}"
+    exit 0
+fi
+if [[ -n ${FAKE_LSBLK_CHAIN:-} ]]; then
+    printf '%b\n' "$FAKE_LSBLK_CHAIN"
+    exit 0
+fi
+if [[ $raw -eq 1 ]]; then
+    printf '%s\n' "/dev/dm-0 crypt" "/dev/nvme0n1p2 part" "/dev/nvme0n1 disk"
+else
+    printf '%s\n' "├─dm-0 crypt" "└─nvme0n1p2 part" "  └─nvme0n1 disk"
+fi
+EOF
+
+# --- fake cryptsetup -------------------------------------------------------
+write_fake "$FAKEBIN/cryptsetup" <<'EOF'
+case "${1:-}" in
+    isLuks)
+        if [[ ${FAKE_IS_LUKS:-1} == 1 ]]; then
+            echo "Device ${2:-} is a valid LUKS device."; exit 0
+        else
+            exit 1
+        fi ;;
+    luksDump)
+        if [[ ${FAKE_REQUIRE_ROOT:-0} == 1 && ${FAKE_AS_ROOT:-0} != 1 ]]; then
+            echo "Permission denied (fake: root required)" >&2; exit 1
+        fi
+        if [[ ${FAKE_LUKS_PRESENT:-1} != 1 ]]; then
+            echo "Device ${2:-} is not a valid LUKS device." >&2; exit 1
+        fi
+        printf 'LUKS header information\nVersion:\t%s\nUUID:\t%s\n' \
+            "${FAKE_LUKS_VER:-2}" "${FAKE_LUKS_UUID:-11111111-2222-3333-4444-555555555555}"
+        exit 0 ;;
+    status)
+        if [[ ${FAKE_CRYPTSTATUS_FAIL:-0} == 1 ]]; then
+            echo "Device ${2:-} is not active." >&2; exit 1
+        fi
+        printf '  device:  %s\n' "${FAKE_UNDERLYING:-/dev/nvme0n1p2}"; exit 0 ;;
+    open)
+        [[ ${FAKE_UNLOCK_OK:-1} == 1 ]] && exit 0 || exit 1 ;;
+    close)
+        exit 0 ;;
+    *)
+        echo "fake cryptsetup: unsupported: $*" >&2; exit 1 ;;
+esac
+EOF
+
+# --- fake systemd-cryptenroll ----------------------------------------------
+write_fake "$FAKEBIN/systemd-cryptenroll" <<'EOF'
+if [[ ${1:-} == "--version" ]]; then
+    printf '%s\n' "${FAKE_SYSTEMD_VER:-systemd 262 (262.2-1-arch)}"; exit 0
+fi
+if [[ ${1:-} == "--tpm2-device=list" ]]; then
+    if [[ ${FAKE_TPM:-present} == present ]]; then
+        printf 'PATH        DEVICE      DRIVER\n/dev/tpmrm0 MSFT0101:00 tpm_crb\n'
+    else
+        printf 'PATH        DEVICE      DRIVER\n'
+    fi
+    exit 0
+fi
+if [[ ${FAKE_TOKEN:-no} == yes ]]; then
+    printf 'SLOT TYPE\n   0 password\n   1 tpm2\n'
+else
+    printf 'SLOT TYPE\n   0 password\n'
+fi
+exit 0
+EOF
+
+# --- fake systemd-cryptsetup ----------------------------------------------
+write_fake "$FAKEBIN/systemd-cryptsetup" <<'EOF'
+case "${1:-}" in
+    attach) [[ ${FAKE_UNLOCK_OK:-1} == 1 ]] && exit 0 || exit 1 ;;
+    detach) exit 0 ;;
+    *) exit 0 ;;
+esac
+EOF
+
+# --- fake mkinitcpio / dracut ---------------------------------------------
+write_fake "$FAKEBIN/mkinitcpio" <<'EOF'
+if [[ ${1:-} == "--version" ]]; then
+    printf '%s\n' "${FAKE_MKINITCPIO_VER:-mkinitcpio 42.2-1}"; exit 0
+fi
+exit 0
+EOF
+
+write_fake "$FAKEBIN/dracut" <<'EOF'
+exit 0
+EOF
+
+# --- fake bootctl / mokutil ----------------------------------------------
+write_fake "$FAKEBIN/bootctl" <<'EOF'
+case "${FAKE_SB:-enabled}" in
+    enabled) printf 'System:\nSecure Boot: enabled (user)\n' ;;
+    *) printf 'System:\nSecure Boot: disabled (setup)\n' ;;
+esac
+EOF
+
+write_fake "$FAKEBIN/mokutil" <<'EOF'
+if [[ ${FAKE_SB:-enabled} == enabled ]]; then echo "SecureBoot enabled"; else echo "SecureBoot disabled"; fi
+EOF
+
+# --- fake pacman (package membership via FAKE_PKGS) -----------------------
+write_fake "$FAKEBIN/pacman" <<'EOF'
+case "${1:-}" in
+    -Qq)
+        shift
+        for p in "$@"; do
+            case " ${FAKE_PKGS:-} " in
+                *" $p "*) exit 0 ;;
+            esac
+        done
+        exit 1 ;;
+    -Q)
+        shift
+        for p in "$@"; do printf '%s 1.0-1\n' "$p"; done
+        exit 0 ;;
+    *) exit 0 ;;
+esac
+EOF
+
+# --- fake cat: serve fake config files -----------------------------------
+write_fake "$FAKEBIN/cat" <<'EOF'
+[[ ${1:-} == "--" ]] && shift
+path=${1:-}
+case "$path" in
+    /proc/cmdline) printf '%s\n' "${FAKE_CMDLINE-}"; exit 0 ;;
+    /etc/default/limine) printf '%s\n' "${FAKE_LIMINE-}"; exit 0 ;;
+    /boot/limine.conf) printf '%s\n' "${FAKE_LIMINE_CONF-}"; exit 0 ;;
+    /etc/kernel/cmdline) printf '%s\n' "${FAKE_KERNEL_CMDLINE-}"; exit 0 ;;
+    /etc/kernel/uki.conf) printf '%s\n' "${FAKE_UKI_CONF-}"; exit 0 ;;
+    /etc/mkinitcpio.conf) printf '%s\n' "${FAKE_MKINITCPIO-}"; exit 0 ;;
+    /etc/mkinitcpio.conf.d/*) printf '%s\n' "${FAKE_MKINITCPIO_D-}"; exit 0 ;;
+    /etc/limine-entry-tool.d/*) printf '%s\n' "${FAKE_LIMINE_D-}"; exit 0 ;;
+    /etc/crypttab) printf '%s\n' "${FAKE_CRYPTTAB-}"; exit 0 ;;
+    /etc/crypttab.initramfs) printf '%s\n' "${FAKE_CRYPTTAB_INITRAMFS-}"; exit 0 ;;
+    /etc/dracut.conf) printf '%s\n' "${FAKE_DRACUT_CONF-}"; exit 0 ;;
+    /etc/dracut.conf.d/*) printf '%s\n' "${FAKE_DRACUT_CONF_D-}"; exit 0 ;;
+    /etc/os-release) printf 'PRETTY_NAME="Fake Linux"\nID=fake\n'; exit 0 ;;
+    /sys/class/tpm/*)
+        if [[ -n ${FAKE_TPM_VERSION:-} ]]; then printf '%s\n' "$FAKE_TPM_VERSION"; exit 0; else exit 1; fi ;;
+    *)
+        for real in /usr/bin/cat /bin/cat; do
+            [[ -x $real ]] && exec "$real" "$@"
+        done
+        exit 1 ;;
+esac
+EOF
+
+# --- broken sbctl: shadows a real /usr/bin/sbctl to exercise the fallback --
+write_fake "$FAKEBIN_BROKEN_SB/sbctl" <<'EOF'
+exit 1
+EOF
+
+# --- fake sbctl (optional dir: omit it to test bootctl fallback) ----------
+write_fake "$FAKEBIN_SB/sbctl" <<'EOF'
+case "${1:-}" in
+    status)
+        case "${FAKE_SB:-enabled}" in
+            enabled)  printf 'Installed:      yes\nSetup Mode:     disabled\nSecure Boot:    enabled\n' ;;
+            disabled) printf 'Installed:      yes\nSetup Mode:     disabled\nSecure Boot:    disabled\n' ;;
+            setup)    printf 'Installed:      yes\nSetup Mode:     enabled\nSecure Boot:    disabled\n' ;;
+            *)        exit 1 ;;
+        esac
+        exit 0 ;;
+    verify|sign-all|sign) exit 0 ;;
+    *) exit 0 ;;
+esac
+EOF
+
+BASE_PATH="$FAKEBIN:/usr/bin:/bin"
+SB_PATH="$FAKEBIN_SB:$FAKEBIN:/usr/bin:/bin"
+BROKEN_SB_PATH="$FAKEBIN_BROKEN_SB:$BASE_PATH"
+
+# --- environment -----------------------------------------------------------
+reset_env() {
+    unset FAKE_ROOT_SOURCE FAKE_LSBLK_CHAIN FAKE_PKNAME FAKE_LUKS_VER FAKE_LUKS_UUID \
+          FAKE_LUKS_PRESENT FAKE_IS_LUKS FAKE_CRYPTSTATUS_FAIL FAKE_TOKEN FAKE_TPM \
+          FAKE_TPM_VERSION FAKE_SB FAKE_CMDLINE FAKE_LIMINE FAKE_LIMINE_CONF \
+          FAKE_KERNEL_CMDLINE FAKE_UKI_CONF FAKE_MKINITCPIO FAKE_MKINITCPIO_D \
+          FAKE_LIMINE_D FAKE_CRYPTTAB FAKE_CRYPTTAB_INITRAMFS FAKE_DRACUT_CONF \
+          FAKE_DRACUT_CONF_D FAKE_UNLOCK_OK FAKE_SUDO_MARKER FAKE_UNDERLYING \
+          FAKE_REQUIRE_ROOT FAKE_AS_ROOT FAKE_SYSTEMD_VER FAKE_MKINITCPIO_VER \
+          FAKE_PKGS TPM_FDE_TOKEN_PLUGIN
+
+    export FAKE_ROOT_SOURCE=/dev/mapper/root
+    export FAKE_LUKS_VER=2
+    export FAKE_LUKS_UUID=11111111-2222-3333-4444-555555555555
+    export FAKE_TOKEN=yes
+    export FAKE_TPM=present
+    export FAKE_TPM_VERSION=2
+    export FAKE_SB=enabled
+    export FAKE_UNLOCK_OK=1
+    export FAKE_SYSTEMD_VER='systemd 262 (262.2-1-arch)'
+    export FAKE_MKINITCPIO_VER='mkinitcpio 42.2-1'
+    export FAKE_PKGS='mkinitcpio systemd cryptsetup sbctl tpm2-tss limine limine-mkinitcpio-hook'
+    export TPM_FDE_TOKEN_PLUGIN="$TMPROOT/token-plugin.so"
+    # Mirrors the working CachyOS machine: rd.luks.name=, no explicit tpm2 option.
+    export FAKE_CMDLINE='rd.luks.name=11111111-2222-3333-4444-555555555555=root root=/dev/mapper/root rw'
+    export FAKE_LIMINE=''
+    export FAKE_LIMINE_CONF=''
+    export FAKE_KERNEL_CMDLINE=''
+    export FAKE_UKI_CONF=''
+    export FAKE_MKINITCPIO='HOOKS=(base systemd autodetect microcode modconf kms keyboard sd-vconsole block sd-encrypt filesystems fsck)'
+    export FAKE_MKINITCPIO_D=''
+    export FAKE_LIMINE_D=''
+    export FAKE_CRYPTTAB=''
+    export FAKE_CRYPTTAB_INITRAMFS=''
+    export FAKE_DRACUT_CONF=''
+    export FAKE_DRACUT_CONF_D=''
+}
+
+RUN_OUT=""; RUN_RC=0
+run() {
+    local path=$1; shift
+    RUN_OUT=$(PATH="$path" "$BASH_BIN" "$SCRIPT" "$@" 2>&1)
+    RUN_RC=$?
+    if [[ $VERBOSE -eq 1 ]]; then
+        printf '\n--- run (exit %d): %s ---\n%s\n' "$RUN_RC" "$*" "$RUN_OUT"
+    fi
+}
+
+# --- assertions ------------------------------------------------------------
+pass() { PASS=$((PASS+1)); printf 'ok   %s\n' "$1"; }
+fail() {
+    FAILCOUNT=$((FAILCOUNT+1))
+    printf 'FAIL %s\n' "$1" >&2
+    [[ -n ${2:-} ]] && printf '     %s\n' "$2" >&2
+    if [[ -n ${3:-} ]]; then
+        printf '     --- output ---\n' >&2
+        printf '%s\n' "$3" | sed 's/^/     /' >&2
+        printf '     --------------\n' >&2
+    fi
+}
+assert_rc() {
+    local expected=$1 desc=$2
+    if [[ $RUN_RC -eq $expected ]]; then
+        pass "$desc (exit $RUN_RC)"
+    else
+        fail "$desc" "expected exit $expected, got $RUN_RC" "$RUN_OUT"
+    fi
+}
+assert_contains() {
+    local needle=$1 desc=$2
+    if [[ $RUN_OUT == *"$needle"* ]]; then pass "$desc"; else fail "$desc" "missing: $needle" "$RUN_OUT"; fi
+}
+assert_not_contains() {
+    local needle=$1 desc=$2
+    if [[ $RUN_OUT != *"$needle"* ]]; then pass "$desc"; else fail "$desc" "unexpectedly found: $needle" "$RUN_OUT"; fi
+}
+assert_file_absent() {
+    local f=$1 desc=$2
+    if [[ ! -s $f ]]; then pass "$desc"; else fail "$desc" "expected no $f, but it contains:" "$(cat "$f" 2>/dev/null)"; fi
+}
+assert_file_contains() {
+    local f=$1 needle=$2 desc=$3
+    if grep -q -- "$needle" "$f" 2>/dev/null; then pass "$desc"; else fail "$desc" "missing '$needle' in $f"; fi
+}
+begin_test() { printf '\n== %s ==\n' "$1"; }
+
+# ==========================================================================
+begin_test "help and checklist"
+reset_env; run "$SB_PATH" --help
+assert_rc 0 "help exits 0"
+assert_contains "Usage:" "help prints usage"
+assert_contains "--no-sudo" "help documents --no-sudo"
+assert_contains "systemd >=" "help explains auto-token activation"
+
+reset_env; run "$SB_PATH" --steps
+assert_rc 0 "steps exits 0"
+assert_contains "setup checklist" "steps prints the checklist"
+assert_contains "sd-encrypt" "steps mentions sd-encrypt"
+assert_contains "--tpm2-pcrs=7" "steps mentions PCR 7 enrollment"
+assert_contains "Arch news 2026-09-22" "steps mentions the mkinitcpio PCR change"
+
+# ==========================================================================
+begin_test "healthy modern CachyOS (auto token, no explicit option)"
+reset_env; run "$SB_PATH"
+assert_rc 0 "healthy system exits 0"
+assert_contains "All required checks passed" "reports success"
+assert_contains "enabled (user mode)" "reports Secure Boot user mode"
+assert_contains "/dev/nvme0n1p2" "resolves underlying LUKS partition"
+assert_contains "auto via LUKS2 token plugins (systemd 262)" "explains auto token activation"
+assert_contains "systemd + sd-encrypt" "checks mkinitcpio hooks"
+assert_contains "TPM token plugin" "checks the token plugin"
+assert_contains "PCRs 0-7/9/12-14 changed" "warns about mkinitcpio >= 42"
+assert_not_contains "auto token activation unavailable" "does not warn about activation on a modern system"
+
+# ==========================================================================
+begin_test "explicit tpm2-device=auto"
+reset_env
+export FAKE_CMDLINE='rd.luks.name=11111111-2222-3333-4444-555555555555=root root=/dev/mapper/root rw rd.luks.options=tpm2-device=auto'
+run "$SB_PATH"
+assert_rc 0 "explicit option exits 0"
+assert_contains "tpm2-device=auto present" "detects the explicit option"
+
+# ==========================================================================
+begin_test "legacy systemd without auto token"
+reset_env
+export FAKE_SYSTEMD_VER='systemd 254 (254-1-arch)'
+run "$SB_PATH"
+assert_rc 1 "old systemd without option exits 1"
+assert_contains "auto token activation unavailable" "reports auto activation unavailable"
+assert_contains "automatic token activation is unavailable" "suggests the explicit option"
+assert_contains "rd.luks.options=tpm2-device=auto" "prints the option to add"
+
+# ==========================================================================
+begin_test "modern systemd but token plugin missing"
+reset_env
+export TPM_FDE_TOKEN_PLUGIN="$TMPROOT/does-not-exist.so"
+run "$SB_PATH"
+assert_rc 1 "missing plugin exits 1"
+assert_contains "auto token activation unavailable" "reports auto activation unavailable"
+assert_contains "TPM token plugin" "warns about the missing plugin"
+
+# ==========================================================================
+begin_test "missing TPM2 token"
+reset_env
+export FAKE_TOKEN=no
+run "$SB_PATH"
+assert_rc 1 "missing token exits 1"
+assert_contains "no TPM2 keyslot" "reports missing token"
+assert_contains "enrolling a token is the missing step" "does not double-fail the option check"
+assert_contains "systemd-cryptenroll --tpm2-device=auto --tpm2-pcrs=7" "suggests enrollment"
+assert_contains "/dev/nvme0n1p2" "includes the device"
+
+# ==========================================================================
+begin_test "TPM absent"
+reset_env; export FAKE_TPM=absent; unset FAKE_TPM_VERSION; run "$SB_PATH"
+assert_rc 1 "absent TPM exits 1"
+assert_contains "systemd-cryptenroll found no TPM device" "reports no TPM"
+assert_contains "Enable TPM 2.0" "suggests enabling TPM"
+
+# ==========================================================================
+begin_test "Secure Boot disabled"
+reset_env; export FAKE_SB=disabled; run "$SB_PATH"
+assert_rc 1 "disabled Secure Boot exits 1"
+assert_contains "sbctl enroll-keys" "suggests enrolling sbctl keys"
+
+# ==========================================================================
+begin_test "Secure Boot in setup mode"
+reset_env; export FAKE_SB=setup; run "$SB_PATH"
+assert_rc 1 "setup mode exits 1"
+assert_contains "Setup Mode" "mentions setup mode"
+
+# ==========================================================================
+begin_test "LUKS1 container"
+reset_env; export FAKE_LUKS_VER=1; run "$SB_PATH"
+assert_rc 1 "LUKS1 exits 1"
+assert_contains "LUKS1" "reports LUKS1"
+assert_contains "luksConvert" "suggests conversion"
+
+# ==========================================================================
+begin_test "root not on LUKS"
+reset_env
+export FAKE_ROOT_SOURCE=/dev/nvme0n1p2
+export FAKE_LSBLK_CHAIN=$'/dev/nvme0n1p2 part\n/dev/nvme0n1 disk'
+run "$SB_PATH"
+assert_rc 1 "unencrypted root exits 1"
+assert_contains "is not on a LUKS device" "reports unencrypted root"
+assert_contains "findmnt -no SOURCE,FSTYPE /" "suggests inspecting the layout"
+
+# ==========================================================================
+begin_test "mapper root with unresolved backing device"
+reset_env
+export FAKE_LSBLK_CHAIN=$'/dev/nvme0n1p2 part\n/dev/nvme0n1 disk'
+export FAKE_CRYPTSTATUS_FAIL=1
+run "$SB_PATH" --no-sudo
+assert_rc 0 "unresolved mapper is a skip, not a failure"
+assert_contains "SKIP" "reports a skipped check"
+assert_contains "could not resolve the backing partition" "explains the skip"
+assert_not_contains "luksConvert" "does not suggest conversion when the header is unreadable"
+assert_contains "Some checks were skipped" "recommends re-running with sudo"
+
+# ==========================================================================
+begin_test "--device override"
+reset_env; run "$SB_PATH" --device /dev/sdz9
+assert_rc 0 "override healthy exits 0"
+assert_contains "/dev/sdz9" "uses the supplied device"
+
+# ==========================================================================
+begin_test "crypttab root reference (dracut-style, no rd.luks)"
+reset_env
+export FAKE_CMDLINE='root=/dev/mapper/root rw'
+export FAKE_CRYPTTAB='root UUID=11111111-2222-3333-4444-555555555555 - tpm2-device=auto'
+run "$SB_PATH"
+assert_rc 0 "crypttab reference passes"
+assert_contains "tpm2-device=auto present" "finds the option in crypttab"
+assert_contains "initramfs can locate the LUKS root" "accepts the crypttab reference"
+
+# ==========================================================================
+begin_test "dracut configured correctly"
+reset_env
+export FAKE_PKGS='mkinitcpio systemd cryptsetup sbctl tpm2-tss limine limine-dracut-support dracut'
+export FAKE_CMDLINE='root=/dev/mapper/root rw'
+export FAKE_CRYPTTAB='root UUID=11111111-2222-3333-4444-555555555555 - tpm2-device=auto'
+export FAKE_DRACUT_CONF='add_dracutmodules+=" tpm2-tss "
+install_items+=" /usr/lib/cryptsetup/libcryptsetup-token-systemd-tpm2.so "'
+run "$SB_PATH"
+assert_rc 0 "dracut healthy exits 0"
+assert_contains "initramfs (dracut)" "detects dracut"
+assert_contains "tpm2-tss module" "accepts the dracut config"
+
+# ==========================================================================
+begin_test "dracut missing tpm configuration"
+reset_env
+export FAKE_PKGS='mkinitcpio systemd cryptsetup sbctl tpm2-tss limine limine-dracut-support dracut'
+export FAKE_CMDLINE='root=/dev/mapper/root rw'
+export FAKE_CRYPTTAB='root UUID=11111111-2222-3333-4444-555555555555 - tpm2-device=auto'
+export FAKE_DRACUT_CONF=''
+run "$SB_PATH"
+assert_rc 1 "dracut misconfigured exits 1"
+assert_contains "dracut config lacks" "reports the dracut problem"
+assert_contains "add_dracutmodules" "suggests the dracut module"
+
+# ==========================================================================
+begin_test "UUID mismatch"
+reset_env
+export FAKE_CMDLINE='rd.luks.name=deadbeef=root root=/dev/mapper/root rw'
+run "$SB_PATH"
+assert_rc 0 "UUID mismatch is a warning"
+assert_contains "does not mention the detected UUID" "warns about the mismatch"
+
+# ==========================================================================
+begin_test "legacy encrypt hook"
+reset_env
+export FAKE_MKINITCPIO='HOOKS=(base udev autodetect modconf block encrypt filesystems)'
+run "$SB_PATH"
+assert_rc 1 "encrypt hook exits 1"
+assert_contains "'encrypt' hook is in use" "reports the encrypt hook"
+assert_contains "sd-encrypt" "suggests sd-encrypt"
+
+# ==========================================================================
+begin_test "sbctl unavailable, bootctl fallback"
+reset_env; run "$BROKEN_SB_PATH"
+assert_rc 0 "bootctl fallback exits 0"
+assert_contains "All required checks passed" "bootctl fallback reports success"
+assert_contains "enabled (user mode)" "reads Secure Boot from bootctl"
+
+# ==========================================================================
+begin_test "--test-unlock success"
+reset_env; run "$SB_PATH" --test-unlock
+assert_rc 0 "unlock test succeeds"
+assert_contains "the TPM2 token unlocked" "reports successful unlock"
+
+# ==========================================================================
+begin_test "--test-unlock failure"
+reset_env; export FAKE_UNLOCK_OK=0; run "$SB_PATH" --test-unlock
+assert_rc 1 "unlock failure exits 1"
+assert_contains "the token could not unlock" "reports failed unlock"
+
+# ==========================================================================
+begin_test "--dump bundle"
+reset_env; run "$SB_PATH" --dump
+assert_rc 0 "dump exits 0"
+assert_contains "BEGIN TPM-FDE DIAGNOSTIC DUMP" "dump starts"
+assert_contains "END TPM-FDE DIAGNOSTIC DUMP" "dump ends"
+assert_contains "LUKS header" "dump includes LUKS header"
+assert_contains "TPM devices" "dump includes TPM list"
+assert_contains "token plugins" "dump includes token plugins"
+
+# ==========================================================================
+begin_test "--no-sudo never invokes sudo"
+reset_env
+export FAKE_SUDO_MARKER="$TMPROOT/sudo-nosudo"
+rm -f "$FAKE_SUDO_MARKER"
+run "$SB_PATH" --no-sudo
+assert_rc 0 "no-sudo exits 0 (fake commands work unprivileged)"
+assert_file_absent "$FAKE_SUDO_MARKER" "no-sudo never calls sudo"
+
+# ==========================================================================
+begin_test "privileged command falls back to sudo (passthrough)"
+reset_env
+export FAKE_REQUIRE_ROOT=1
+export FAKE_SUDO_MARKER="$TMPROOT/sudo-path"
+rm -f "$FAKE_SUDO_MARKER"
+run "$SB_PATH"
+assert_rc 0 "privilege fallback exits 0"
+assert_contains "LUKS2 container" "LUKS header read via sudo"
+assert_file_contains "$FAKE_SUDO_MARKER" "cryptsetup" "sudo was used for cryptsetup"
+if grep -q -- '-A' "$FAKE_SUDO_MARKER" 2>/dev/null; then
+    fail "sudo passthrough does not use -A" "found -A in sudo invocation"
+else
+    pass "sudo passthrough does not use -A"
+fi
+
+# ==========================================================================
+printf '\n----------------------------------------\n'
+printf 'passed: %d   failed: %d\n' "$PASS" "$FAILCOUNT"
+if [[ $FAILCOUNT -eq 0 ]]; then
+    printf 'All tests passed.\n'
+    exit 0
+else
+    printf 'Some tests FAILED.\n' >&2
+    exit 1
+fi

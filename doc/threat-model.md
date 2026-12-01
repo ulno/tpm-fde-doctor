@@ -5,6 +5,8 @@ meaningful improvement over a default Linux install, but it is not a
 guarantee.** This page collects the honest limits, the practical hardening
 ladder, and the communities where people argue about it.
 
+**All links on this page were verified on 2026-12-01.**
+
 The one-line version: for a stolen or offline disk, and for naive bootloader
 tampering, this setup is a big step up. For an attacker with physical access,
 time, and tools — the “any machine left alone is compromised” model — it raises
@@ -66,6 +68,18 @@ into a passphrase prompt instead of a silent compromise. The honest framing is
 “better baseline, not a guarantee”. Nor is this Linux-specific: the faulTPM work
 demonstrates the same class of attack against BitLocker's TPM-only protector.
 
+### A pragmatic stance: don't be the easiest laptop
+
+Most theft and casual compromise is opportunistic. In a shared space — a
+hackerspace, an office, a lab — several laptops sit unattended; the attacker
+takes the one that is unlocked, has no Secure Boot, or gives up its disk key to
+a live USB. TPM2 + Secure Boot + PCR 7 makes yours fail closed to a passphrase
+and makes the offline disk useless. It does not stop a determined attacker with
+time and tools, but it moves you out of the low-effort bucket. Security is
+relative: you do not have to be unbreakable, only less attractive than the
+alternatives. The cheapest controls still matter: lock the screen, do not leave
+a session logged in, and power off (or suspend) when you walk away.
+
 ## Practical hardening ladder
 
 | Goal | Measure |
@@ -77,12 +91,15 @@ demonstrates the same class of attack against BitLocker's TPM-only protector.
 | Reduce the physical surface | IOMMU on, disable unused Thunderbolt/DMA ports, firmware updates, firmware password, disable USB boot |
 | Detect tampering | Anti-Evil-Maid-style sealed secret, TPM event log review, tamper-evident seals |
 | High assurance | do not leave the machine unattended; prefer poweroff over suspend where appropriate; attestation |
+| Opportunistic attacker | TPM FDE + Secure Boot + screen lock + no unattended login; be less attractive than the next laptop |
 
 Higher PCRs are more fragile across updates; signed policies and pcrlock are the
 update-friendly direction. This tool currently implements the baseline (PCR 7)
 and documents the rest as future work.
 
 ## Where this is debated
+
+Links verified on 2026-12-01.
 
 - Universal Blue Discourse, [“How secure is TPM unlocking?”](https://universal-blue.discourse.group/t/how-secure-is-tpm-unlocking/11105)
   — Aurora/Bluefin users; the GRUB command-line root-shell concern and PCRs.

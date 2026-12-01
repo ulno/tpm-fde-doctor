@@ -1,6 +1,7 @@
 # References
 
-Verified on **2026-12-01** (Tavily first, cross-checked with Brave):
+All links on this page were verified on **2026-12-01** (Tavily first,
+cross-checked with Brave):
 
 - Arch Linux News, “Mkinitcpio >=42 requires manual intervention for TPM2-based
   unlocking of LUKS devices”, 2026-09-22 —
@@ -46,6 +47,8 @@ Verified on **2026-12-01** (Tavily first, cross-checked with Brave):
 
 ## Other distributions and prior art
 
+Verified on 2026-12-01.
+
 Fedora-family and openSUSE now ship or document integrated TPM2 FDE paths, which
 is useful context for this tool:
 
@@ -72,6 +75,8 @@ is useful context for this tool:
   <https://fedoramagazine.org/automatically-decrypt-your-disk-using-tpm2>
 
 ## Security analysis and critical discussion
+
+Verified on 2026-12-01.
 
 Primary analyses of what TPM2-backed FDE does and does not protect against
 (summarized in [`threat-model.md`](threat-model.md)):

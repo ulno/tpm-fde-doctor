@@ -186,6 +186,12 @@ hardening ladder (PIN, PCR 9/11/14, UKI/pcrlock, IOMMU), and the community
 threads where this is debated (Universal Blue, Fedora Discussion, Arch forums,
 CachyOS forum, LWN, BSI, faulTPM).
 
+The pragmatic case is stronger than the philosophical one: in the space, several
+laptops are left on a desk unattended — some unlocked, some with Secure Boot
+off. An opportunistic attacker goes for the easiest one. TPM+FDE makes ulno's
+machine fail closed and a less attractive target, which is a real benefit even
+if a determined attacker can still get in.
+
 For the high-end model, ulno adds a TPM PIN or a measured-boot policy where it
 matters, and treats a machine that was out of sight as untrusted anyway.
 “Better baseline, not a guarantee” is the honest position.

@@ -154,6 +154,11 @@ hardening ladder (PIN, PCR 9/11/14, `systemd-pcrlock`, IOMMU), and the
 communities where this is debated (Universal Blue, Fedora Discussion, Arch
 forums, CachyOS forum, LWN, BSI, faulTPM).
 
+Pragmatically: most compromise is opportunistic. Making your laptop fail closed
+to a passphrase, with Secure Boot and an updated firmware, usually moves an
+attacker to an easier machine in the room. That is a real benefit, not a
+guarantee — see the threat-model page for the limits.
+
 ## Other distributions (prior art)
 
 The same problem is being solved elsewhere; it is useful context and a check on
@@ -178,7 +183,7 @@ our own claims:
   documented path is `systemd-cryptenroll` + dracut/crypttab.
 
 CachyOS/Arch + Limine still has no integrated path, which is the gap this tool
-fills.
+fills. Links in this section were verified on 2026-12-01.
 
 ## Documentation
 

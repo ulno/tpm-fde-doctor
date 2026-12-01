@@ -60,7 +60,8 @@ then re-run.
 ### Why not enroll the token before enabling Secure Boot?
 
 PCR 7 is the **secure-boot-policy** register. Per `systemd-cryptenroll(1)` and
-the [UAPI.7 PCR registry](https://uapi-group.org/specifications/specs/linux_tpm_pcr_registry/),
+the [UAPI.7 PCR registry](https://uapi-group.org/specifications/specs/linux_tpm_pcr_registry/)
+(verified 2026-12-01),
 it “changes when UEFI SecureBoot mode is enabled/disabled, or firmware
 certificates (PK, KEK, db, dbx, …) are updated.” So enrollment is a snapshot of
 the current state:

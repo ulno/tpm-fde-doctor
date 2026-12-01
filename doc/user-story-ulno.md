@@ -33,6 +33,14 @@ policies — but the user has to assemble them:
 - an optional recovery key
 - re-enrollment after firmware or mkinitcpio changes
 
+That is beginning to change at the edges. Fedora-based Universal Blue images
+(Aurora, Bluefin) offer a one-command `ujust toggle-tpm2`, and openSUSE
+Tumbleweed/MicroOS documents `sdbootutil enroll --method tpm2` with
+`systemd-pcrlock` predictions and a recovery PIN. But CachyOS/Arch with Limine
+still leaves the assembly to the user, and the convenient recipes are not
+always the measured-boot setup they appear to be: a Universal Blue security
+review found an enrollment that bound no PCRs when the user declined a PIN.
+
 Every distro documents a different combination. That is the gap
 `tpm-fde-doctor` targets, at least for CachyOS + Limine. The doctor does not
 hide the complexity: it diagnoses the state, explains what is missing, and

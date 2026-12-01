@@ -44,6 +44,33 @@ Verified on **2026-12-01** (Tavily first, cross-checked with Brave):
 - UAPI.7 Linux TPM PCR Registry (PCR 7 = secure-boot-policy) —
   <https://uapi-group.org/specifications/specs/linux_tpm_pcr_registry/>
 
+## Other distributions and prior art
+
+Fedora-family and openSUSE now ship or document integrated TPM2 FDE paths, which
+is useful context for this tool:
+
+- Aurora (Universal Blue), “Basic Usage” — `ujust toggle-tpm2` —
+  <https://docs.getaurora.dev/guides/basic-usage>
+- Bluefin issue #1469 — the older `ujust setup-luks-tpm-unlock` recipe —
+  <https://github.com/ublue-os/bluefin/issues/1469>
+- projectbluefin/common issue #1496 — security review: `toggle-tpm2` enrolled
+  with an empty PCR set when no PIN was chosen —
+  <https://github.com/projectbluefin/common/issues/1496>
+- projectbluefin/common PR #1497 — bind the TPM2 enrollment to PCR 7 —
+  <https://github.com/projectbluefin/common/pull/1497>
+- openSUSE News, “Quickstart in Full Disk Encryption with TPM and YaST2”
+  (`sdbootutil enroll --method tpm2`) —
+  <https://news.opensuse.org/2024/09/20/quickstart-fde-yast2>
+- openSUSE/sdbootutil —
+  <https://github.com/openSUSE/sdbootutil>
+- openSUSE News, “Dropping pcr-oracle in user space Full Disk Encryption”
+  (systemd-pcrlock migration), 2026-03-11 —
+  <https://news.opensuse.org/2026/03/11/dropping-pcr-oracle>
+- openSUSE MicroOS, “Systemd-boot and Full Disk Encryption with TPM and FIDO2” —
+  <https://microos.opensuse.org/blog/2023-12-20-sdboot-fde>
+- Fedora Magazine, “Automatically decrypt your disk using TPM2” —
+  <https://fedoramagazine.org/automatically-decrypt-your-disk-using-tpm2>
+
 Note: the automatic token activation used here comes from systemd’s
 `systemd-cryptsetup` source (present since v255; verified against v262), not
 from a distribution patch. The token plugin must be present in the initramfs.

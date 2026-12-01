@@ -138,6 +138,32 @@ The full recipe — including `sbctl`, `limine-mkinitcpio`/`limine-dracut`,
 recovery keys, PCR 7, verification, and mkinitcpio ≥ 42 re-enrollment — is in
 [doc/cachyos-limine-setup.md](doc/cachyos-limine-setup.md).
 
+## Other distributions (prior art)
+
+The same problem is being solved elsewhere; it is useful context and a check on
+our own claims:
+
+- **Fedora-based Universal Blue images (Aurora, Bluefin, Bazzite)** expose a
+  one-command path: `ujust toggle-tpm2` (older images: `ujust
+  setup-luks-tpm-unlock`). Convenience is not the same as measured boot: a
+  security review ([projectbluefin/common#1496](https://github.com/projectbluefin/common/issues/1496))
+  found the recipe could enroll with an empty PCR set when no PIN was chosen,
+  which lets any OS booted on the machine unseal the key; a fix binding PCR 7
+  is proposed in [PR #1497](https://github.com/projectbluefin/common/pull/1497).
+  This tool uses PCR 7 and refuses to enroll while Secure Boot is off.
+- **openSUSE Tumbleweed / MicroOS** support TPM2-backed FDE through
+  `sdbootutil`: `sdbootutil enroll --method tpm2` (optionally
+  `--ask-recovery-pin`, or `--method tpm2+pin`). It predicts future
+  measurements with `systemd-pcrlock` so kernel/initrd updates keep working, and
+  keeps a recovery PIN. The installer/bootloader path (YaST2/Agama,
+  systemd-boot or grub2-bls, Btrfs/snapper) is still more involved than one
+  command.
+- **Plain Fedora Workstation/Silverblue** has no single built-in command; the
+  documented path is `systemd-cryptenroll` + dracut/crypttab.
+
+CachyOS/Arch + Limine still has no integrated path, which is the gap this tool
+fills.
+
 ## Documentation
 
 - [Design and checks](doc/design.md)

@@ -98,7 +98,8 @@ of the checks. It:
   (enabling Secure Boot with an unsigned loader would fail to boot);
 - stops and prints exact BIOS instructions when a human action is required
   (enter Setup Mode, enable Secure Boot), and offers a firmware-setup reboot;
-- creates a recovery key only when none exists;
+- creates a recovery key only when none exists and only if the user accepts
+  (the passphrase keyslot remains the primary fallback);
 - enrolls/re-enrolls the TPM2 token **only once Secure Boot is on**, because PCR 7
   seals the current Secure Boot state and enabling it changes that state;
 - rebuilds and verifies the initramfs.

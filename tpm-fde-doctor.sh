@@ -24,10 +24,11 @@
 set -uo pipefail
 
 PROG=${0##*/}
-VERSION=2.7
+VERSION=2.8
 
 DEVICE=""
 NO_SUDO=0
+NO_RECOVERY=0
 ASKPASS=0
 DUMP=0
 TEST_UNLOCK=0
@@ -136,6 +137,8 @@ Options:
       --steps           Print the high-level setup checklist and exit.
       --device DEV      Use DEV as the LUKS partition (auto-detected by default).
       --no-sudo         Never call sudo; run unprivileged checks only.
+      --no-recovery-key Do not create a recovery key. Your passphrase keyslot
+                        remains the fallback if the TPM ever fails to unseal.
       --askpass         Use "sudo -A" with an askpass helper instead of a
                         terminal prompt (for GUI / non-TTY contexts only).
       --test-unlock     Try the enrolled TPM2 token now by attaching a
@@ -1375,15 +1378,23 @@ fix_tpm() {
 
     local slots
     slots=$(ELEVATE_QUIET=1 ELEVATE_REASON="list the LUKS keyslots" elevate systemd-cryptenroll "$LUKS_DEV" 2>/dev/null || true)
-    if ! printf '%s\n' "$slots" | grep -qiw 'recovery'; then
-        announce "I will create a recovery key; it will be printed once."
-        printf '    why: it is the fallback if the TPM state changes.\n'
-        confirm_phase "Create a recovery key now?" || return 1
-        run_cmd "Creating recovery key" "store it offline; it can unlock the disk" \
-            systemd-cryptenroll --recovery-key "$LUKS_DEV" || return 1
-        pause_for_user "Store the recovery key offline, then press Enter to continue..."
-    else
+    if [[ $NO_RECOVERY -eq 1 ]]; then
+        printf '%s[skip]%s --no-recovery-key: not creating a recovery key; your passphrase keyslot still unlocks the disk.\n' \
+            "$C_YELLOW" "$C_RESET" >&2
+    elif printf '%s\n' "$slots" | grep -qiw 'recovery'; then
         info "recovery key already present; skipping"
+    else
+        announce "Optional: create a recovery key (printed once, store it offline)."
+        printf '    why: an independent fallback if you ever lose the passphrase or its\n'
+        printf '    keyslot is damaged. Your passphrase still unlocks if the TPM fails.\n'
+        if confirm_phase "Create a recovery key now?"; then
+            run_cmd "Creating recovery key" "store it offline; it can unlock the disk" \
+                systemd-cryptenroll --recovery-key "$LUKS_DEV" || return 1
+            pause_for_user "Store the recovery key offline, then press Enter to continue..."
+        else
+            printf '%s[skip]%s recovery key skipped; your passphrase keyslot still unlocks the disk.\n' \
+                "$C_YELLOW" "$C_RESET" >&2
+        fi
     fi
 
     announce "I will enroll the TPM2 token with PCR 7."
@@ -1411,7 +1422,7 @@ fix_print_plan() {
       rebuild the initramfs (signs kernels), sign Limine/BOOTX64, verify with
       sbverify, then reboot and enable Secure Boot in BIOS
     - if Secure Boot enabled:
-        - create a recovery key if none exists
+        - optionally create a recovery key if none exists
         - systemd-cryptenroll --tpm2-device=auto --tpm2-pcrs=7 $dev
         - rebuild the initramfs
         - verify with systemd-cryptsetup attach/detach
@@ -1551,9 +1562,9 @@ initramfs. Then run: sudo limine-mkinitcpio"
     if [[ $TPM_TOKEN != yes && $LUKS_OK -eq 1 ]]; then
         add_step "The TPM2 token is missing. Let this tool create it:
     $0 --fix
-It creates a recovery key if needed, enrolls the token with PCR 7, rebuilds the
-initramfs, and verifies it. You will be asked for your LUKS passphrase; keep
-your passphrase keyslot."
+It optionally creates a recovery key (recommended as a fallback if you lose your
+passphrase), enrolls the token with PCR 7, rebuilds the initramfs, and verifies
+it. You will be asked for your LUKS passphrase; keep your passphrase keyslot."
     fi
 
     if [[ $GEN == mkinitcpio && $MKINITCPIO_MAJOR -ge $MKINITCPIO_PCRNEW_MIN \
@@ -1703,6 +1714,7 @@ parse_args() {
                 DEVICE=$2; shift 2 ;;
             --device=*) DEVICE=${1#*=}; shift ;;
             --no-sudo) NO_SUDO=1; shift ;;
+            --no-recovery-key) NO_RECOVERY=1; shift ;;
             --askpass) ASKPASS=1; shift ;;
             --test-unlock) TEST_UNLOCK=1; shift ;;
             --fix) FIX=1; shift ;;
@@ -1719,7 +1731,7 @@ parse_args() {
 
 main() {
     parse_args "$@"
-    debug "options: device=${DEVICE:-auto} no_sudo=$NO_SUDO askpass=$ASKPASS dump=$DUMP test_unlock=$TEST_UNLOCK fix=$FIX check=$CHECK dry_run=$DRY_RUN yes=$YES quiet=$QUIET verbose=$VERBOSE debug=$DEBUG"
+    debug "options: device=${DEVICE:-auto} no_sudo=$NO_SUDO no_recovery=$NO_RECOVERY askpass=$ASKPASS dump=$DUMP test_unlock=$TEST_UNLOCK fix=$FIX check=$CHECK dry_run=$DRY_RUN yes=$YES quiet=$QUIET verbose=$VERBOSE debug=$DEBUG"
     info "tpm-fde-doctor $VERSION starting"
     if [[ $FIX -eq 1 ]]; then
         resolve_askpass || true

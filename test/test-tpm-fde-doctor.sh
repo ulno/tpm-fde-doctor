@@ -193,6 +193,9 @@ write_fake "$FAKEBIN/sbverify" <<'EOF'
 if [[ ${FAKE_SBVERIFY_FAIL:-0} == 1 ]]; then echo "No signature found" >&2; exit 1; fi
 exit 0
 EOF
+write_fake "$FAKEBIN/sbsign" <<'EOF'
+exit 0
+EOF
 mkdir -p "$TMPROOT/boot/EFI/limine" "$TMPROOT/boot/EFI/BOOT"
 : > "$TMPROOT/boot/EFI/limine/limine_x64.efi"
 : > "$TMPROOT/boot/EFI/BOOT/BOOTX64.EFI"
@@ -429,7 +432,7 @@ assert_contains "[info]" "-v enables verbose"
 
 reset_env; run "$SB_PATH" -V
 assert_rc 0 "-V exits 0"
-assert_contains "tpm-fde-doctor.sh 2.7" "-V prints the version"
+assert_contains "tpm-fde-doctor.sh 2.8" "-V prints the version"
 
 # ==========================================================================
 begin_test "healthy modern CachyOS (auto token, no explicit option)"
@@ -790,6 +793,35 @@ assert_contains "reboot to test auto-unlock" "asks for a reboot"
 assert_file_contains "$FAKE_SUDO_MARKER" "--recovery-key" "recovery key runs as root"
 assert_file_contains "$FAKE_SUDO_MARKER" "--tpm2-pcrs=7" "token enrollment uses PCR 7"
 assert_not_contains "--wipe-slot=all" "never wipes all slots"
+
+# ==========================================================================
+begin_test "declining the recovery key still enrolls the token"
+reset_env
+export FAKE_SB=enabled
+export FAKE_TOKEN=no
+export FAKE_REQUIRE_ROOT=1
+export TPM_FDE_ASSUME_TTY=1
+printf 'n\ny\ny\n' > "$TMPROOT/answers-norec"
+export RUN_STDIN="$TMPROOT/answers-norec"
+run "$SB_PATH" --fix
+assert_rc 0 "fix completes without a recovery key"
+assert_contains "recovery key skipped" "explains the skip"
+assert_not_contains "Creating recovery key" "does not create a recovery key"
+assert_contains "Enrolling TPM2 token" "still enrolls the token"
+assert_contains "TPM unlock test succeeded" "still verifies the token"
+
+# ==========================================================================
+begin_test "--no-recovery-key skips the recovery key"
+reset_env
+export FAKE_SB=enabled
+export FAKE_TOKEN=no
+export FAKE_REQUIRE_ROOT=1
+export TPM_FDE_ASSUME_TTY=1
+run "$SB_PATH" --fix --yes --no-recovery-key
+assert_rc 0 "fix completes with --no-recovery-key"
+assert_contains "not creating a recovery key" "reports the skip"
+assert_not_contains "Creating recovery key" "does not create a recovery key"
+assert_contains "Enrolling TPM2 token" "still enrolls the token"
 
 # ==========================================================================
 begin_test "--check reports and never offers the fix"

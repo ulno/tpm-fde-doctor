@@ -27,6 +27,7 @@ The script has no runtime dependencies beyond the tools it inspects.
 | `--steps` | Print the high-level setup checklist and exit. |
 | `--device DEV` | Use `DEV` as the LUKS partition instead of auto-detection. |
 | `--no-sudo` | Never call sudo; privileged checks report `SKIP`. |
+| `--no-recovery-key` | Do not create a recovery key (the passphrase keyslot remains the fallback). |
 | `--askpass` | Use `sudo -A` with an askpass helper instead of a terminal prompt. |
 | `--test-unlock` | Try the enrolled token by attaching a throw-away mapping. |
 | `--fix` | Run the setup steps: install tools, enroll Secure Boot keys/token, rebuild, verify. Stops for BIOS/reboot. |
@@ -115,9 +116,11 @@ is needed, and asks before doing anything destructive:
    - enter Setup Mode / clear Secure Boot keys, or
    - enable Secure Boot with the enrolled keys.
    Re-run `--fix` (or the default command) after the reboot.
-6. If Secure Boot is enabled: create a recovery key if none exists (printed
-   once; store it offline), enroll the TPM2 token with PCR 7, rebuild the
-   initramfs, and verify with `systemd-cryptsetup attach/detach`.
+6. If Secure Boot is enabled: optionally create a recovery key if none exists
+   (printed once; store it offline; skip with `--no-recovery-key` or answer no —
+   the passphrase still unlocks if the TPM fails), enroll the TPM2 token with
+   PCR 7, rebuild the initramfs, and verify with `systemd-cryptsetup
+   attach/detach`.
 7. Print the reboot hint.
 
 The token is enrolled **only after Secure Boot is on**: PCR 7 seals the current
@@ -184,8 +187,9 @@ works.
 ./test/test-tpm-fde-doctor.sh -v    # verbose
 ```
 
-The harness is offline and never touches the real system. It covers 156
+The harness is offline and never touches the real system. It covers 172
 assertions, including modern auto-token behavior, legacy systemd, dracut,
 crypttab, mkinitcpio ≥ 42, Secure Boot fallback, `--verbose`, `--debug`,
-`--test-unlock`, `--dump`, `--no-sudo`, and on-demand elevation (no unnecessary
-sudo, reason + exact command when a prompt is due, `-A` only with `--askpass`).
+`--test-unlock`, `--dump`, `--no-sudo`, `--no-recovery-key`, on-demand elevation,
+bootloader signing/`sbverify`, immutable-efivar recovery, and the Setup Mode
+persistence guard.

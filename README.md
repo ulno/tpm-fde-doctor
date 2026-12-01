@@ -5,7 +5,7 @@
 with Limine. It reports what is ready, what is missing, and prints exact commands
 to finish the setup. It never enrolls keys, edits configs, or wipes slots.
 
-Current version: **2.7** (tested on CachyOS kernels 7.3.5, systemd 262,
+Current version: **2.8** (tested on CachyOS kernels 7.3.5, systemd 262,
 mkinitcpio 42, Limine).
 
 ## Quick start
@@ -23,7 +23,7 @@ mkinitcpio 42, Limine).
 ./tpm-fde-doctor.sh --fix           # run the setup steps (raises sudo on demand)
 ./tpm-fde-doctor.sh --fix --dry-run # preview the fix plan
 
-./test/test-tpm-fde-doctor.sh   # offline test suite (163 checks)
+./test/test-tpm-fde-doctor.sh   # offline test suite (172 checks)
 ```
 
 Exit codes: `0` = no failed checks, `1` = failed checks, `2` = usage error.
@@ -93,7 +93,10 @@ it):
   still unsigned (an unsigned loader would not boot with Secure Boot on);
   if the firmware marks `PK`/`KEK`/`db` immutable, it clears that attribute
   (`chattr -i`) and retries the enrollment automatically;
-- creates a recovery key if none exists;
+- optionally creates a recovery key if none exists — an independent fallback
+  if you ever lose the passphrase or its keyslot is damaged (skip it with
+  `--no-recovery-key` or by answering no; your passphrase still unlocks if the
+  TPM fails);
 - enrolls the TPM2 token with PCR 7 **only after Secure Boot is on** (enrolling
   earlier would seal the wrong state);
 - rebuilds the initramfs and verifies the token with a temporary mapping.
@@ -151,7 +154,7 @@ recovery keys, PCR 7, verification, and mkinitcpio ≥ 42 re-enrollment — is i
 ./test/test-tpm-fde-doctor.sh -v    # verbose
 ```
 
-The harness is offline and never touches the real system. It covers 163
+The harness is offline and never touches the real system. It covers 172
 assertions, including modern auto-token behavior, legacy systemd, dracut,
 crypttab, mkinitcpio ≥ 42, Secure Boot fallback, `--test-unlock`, `--dump`,
 `--no-sudo`, on-demand elevation (no unnecessary sudo, reason + exact command

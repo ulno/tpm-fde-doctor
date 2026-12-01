@@ -37,8 +37,8 @@
 **Fix mode**
 - `--fix` is the opt-in action mode (also offered by the default run): installs
   missing tools, reads `sbctl status`, creates/enrolls/signs Secure Boot keys,
-  creates a recovery key, enrolls the TPM2 token, rebuilds the initramfs, and
-  verifies.
+  optionally creates a recovery key, enrolls the TPM2 token, rebuilds the
+  initramfs, and verifies.
 - It stops only for BIOS actions and reboots; everything else is executed by
   the tool with phase-level announcements and confirmations. At a BIOS step it
   offers a firmware-setup reboot.
@@ -57,6 +57,7 @@
 ./tpm-fde-doctor.sh --debug
 ./tpm-fde-doctor.sh --fix        # raises sudo on demand
 ./tpm-fde-doctor.sh --fix --dry-run
+./tpm-fde-doctor.sh --fix --no-recovery-key  # skip the optional recovery key
 sudo ./tpm-fde-doctor.sh --fix    # still works (already root)
 ```
 
@@ -70,6 +71,14 @@ sudo ./tpm-fde-doctor.sh --fix    # still works (already root)
 - Deterministic output; exit code 0 = no failed checks, 1 = failed checks or an
   incomplete fix phase, 2 = usage error.
 
+**Committing**
+- Do **not** run `git commit`; the maintainer commits.
+- At the end of every run, provide a ready-to-paste commit message for the
+  uncommitted changes: a short imperative subject (<=72 chars), a blank line,
+  then a concise body. Lead with user-visible behavior, then docs/tests, then
+  the validation performed (`shellcheck -x`, assertion count).
+- Keep the message accurate to `git diff`: only changed areas, no invented files.
+
 **Limitations**
 - Targets LUKS2 + mkinitcpio/dracut + Limine/UKI; GRUB and booster are out of
   scope.
@@ -78,7 +87,7 @@ sudo ./tpm-fde-doctor.sh --fix    # still works (already root)
 - `systemd-cryptenroll` only accepts device paths, not UUIDs.
 
 **Testing**
-- `./test/test-tpm-fde-doctor.sh` runs an offline, fake-environment suite (163
+- `./test/test-tpm-fde-doctor.sh` runs an offline, fake-environment suite (172
   assertions), including a regression test for `lsblk` tree characters and the
   on-demand sudo paths.
 - Validated on two CachyOS laptops (a working reference and a fresh install)

@@ -5,7 +5,7 @@
 with Limine. It reports what is ready, what is missing, and prints exact commands
 to finish the setup. It never enrolls keys, edits configs, or wipes slots.
 
-Current version: **2.5** (tested on CachyOS kernels 7.3.5, systemd 262,
+Current version: **2.7** (tested on CachyOS kernels 7.3.5, systemd 262,
 mkinitcpio 42, Limine).
 
 ## Quick start
@@ -23,7 +23,7 @@ mkinitcpio 42, Limine).
 ./tpm-fde-doctor.sh --fix           # run the setup steps (raises sudo on demand)
 ./tpm-fde-doctor.sh --fix --dry-run # preview the fix plan
 
-./test/test-tpm-fde-doctor.sh   # offline test suite (156 checks)
+./test/test-tpm-fde-doctor.sh   # offline test suite (163 checks)
 ```
 
 Exit codes: `0` = no failed checks, `1` = failed checks, `2` = usage error.
@@ -108,9 +108,11 @@ after confirmation.
 ## Verbose / debug
 
 `--verbose` (`-v`) prints the detected systemd/mkinitcpio versions, initramfs
-generator, config sources, and decision flags to stderr. `--debug` (`-d`) adds
-the external commands and their return codes. Neither changes the report or the
-exit code.
+generator, config sources, the current **PCR 7** value and the
+`SecureBoot`/`SetupMode` efivar values, and decision flags to stderr. `--debug`
+(`-d`) adds the external commands and their return codes. Neither changes the
+report or the exit code. Use the PCR 7 value to confirm it changes after you
+enable Secure Boot (it must, per the TPM spec).
 
 ```bash
 ./tpm-fde-doctor.sh --verbose
@@ -149,7 +151,7 @@ recovery keys, PCR 7, verification, and mkinitcpio ≥ 42 re-enrollment — is i
 ./test/test-tpm-fde-doctor.sh -v    # verbose
 ```
 
-The harness is offline and never touches the real system. It covers 156
+The harness is offline and never touches the real system. It covers 163
 assertions, including modern auto-token behavior, legacy systemd, dracut,
 crypttab, mkinitcpio ≥ 42, Secure Boot fallback, `--test-unlock`, `--dump`,
 `--no-sudo`, on-demand elevation (no unnecessary sudo, reason + exact command

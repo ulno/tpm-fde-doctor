@@ -219,7 +219,9 @@ real target had `/boot` unreadable to the user, so existence checks and
 enrollment made while Secure Boot is off would stop working the moment it is
 turned on; the token must wait until the final state is active. Some firmware
 marks `PK`/`KEK`/`db` immutable; the tool clears that flag (`chattr -i`) and
-retries the enrollment, since sbctl cannot write otherwise.
+retries the enrollment, since sbctl cannot write otherwise. After enrollment it
+re-reads `SetupMode`; if the firmware still reports Setup Mode it stops and asks
+for a normal reboot instead of telling the user to enable Secure Boot.
 
 ## Consequences
 

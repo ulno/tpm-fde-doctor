@@ -300,7 +300,8 @@ reset_env() {
           FAKE_REQUIRE_ROOT FAKE_AS_ROOT FAKE_SYSTEMD_VER FAKE_MKINITCPIO_VER \
           FAKE_PKGS TPM_FDE_TOKEN_PLUGIN TPM_FDE_SBCTL_DB_KEY FAKE_SUDO_NCACHE_FAIL \
           SUDO_ASKPASS TPM_FDE_ASSUME_TTY RUN_STDIN FAKE_SYSTEMCTL_MARKER \
-          TPM_FDE_BOOT_DIR FAKE_SBVERIFY_FAIL FAKE_SBCTL_IMMUTABLE FAKE_SBCTL_UNLOCKED
+          TPM_FDE_BOOT_DIR FAKE_SBVERIFY_FAIL FAKE_SBCTL_IMMUTABLE FAKE_SBCTL_UNLOCKED \
+          TPM_FDE_EFIVARS_DIR TPM_FDE_PCR7_PATH
 
     export FAKE_ROOT_SOURCE=/dev/mapper/root
     export FAKE_LUKS_VER=2
@@ -315,6 +316,11 @@ reset_env() {
     export FAKE_PKGS='mkinitcpio systemd cryptsetup sbctl sbsigntools tpm2-tss limine limine-mkinitcpio-hook'
     export TPM_FDE_TOKEN_PLUGIN="$TMPROOT/token-plugin.so"
     export TPM_FDE_BOOT_DIR="$TMPROOT/boot"
+    export TPM_FDE_EFIVARS_DIR="$TMPROOT/efivars"
+    export TPM_FDE_PCR7_PATH="$TMPROOT/pcr7"
+    mkdir -p "$TMPROOT/efivars"
+    rm -f "$TMPROOT/efivars/"*
+    printf '0123456789ABCDEF\n' > "$TMPROOT/pcr7"
     export TPM_FDE_SBCTL_DB_KEY="$TMPROOT/no-sbctl-db.key"
     rm -f "$TMPROOT/no-sbctl-db.key"
     # Mirrors the working CachyOS machine: rd.luks.name=, no explicit tpm2 option.
@@ -410,6 +416,7 @@ assert_rc 0 "verbose exits 0"
 assert_contains "[info]" "verbose prints info lines"
 assert_contains "systemd:" "verbose shows the systemd version"
 assert_contains "initramfs generator:" "verbose shows the generator"
+assert_contains "pcr7:" "verbose shows PCR 7"
 
 reset_env; run "$SB_PATH" --debug --no-sudo
 assert_rc 0 "debug exits 0"
@@ -422,7 +429,7 @@ assert_contains "[info]" "-v enables verbose"
 
 reset_env; run "$SB_PATH" -V
 assert_rc 0 "-V exits 0"
-assert_contains "tpm-fde-doctor.sh 2.5" "-V prints the version"
+assert_contains "tpm-fde-doctor.sh 2.7" "-V prints the version"
 
 # ==========================================================================
 begin_test "healthy modern CachyOS (auto token, no explicit option)"
@@ -609,6 +616,8 @@ assert_contains "END TPM-FDE DIAGNOSTIC DUMP" "dump ends"
 assert_contains "LUKS header" "dump includes LUKS header"
 assert_contains "TPM devices" "dump includes TPM list"
 assert_contains "token plugins" "dump includes token plugins"
+assert_contains "PCR 7 (secure-boot-policy)" "dump includes PCR 7"
+assert_contains "Secure Boot efivars" "dump includes efivar values"
 
 # ==========================================================================
 begin_test "--no-sudo never invokes sudo"
@@ -720,6 +729,17 @@ assert_contains "/EFI/limine/limine_x64.efi" "signs the Limine EFI"
 assert_file_contains "$FAKE_SUDO_MARKER" "sign -s" "signing runs as root"
 assert_contains "Bootloader binaries are signed." "verifies before enabling"
 assert_contains "Do NOT enroll the TPM2 token yet" "explains why enrollment waits"
+
+# ==========================================================================
+begin_test "warns when Setup Mode persists after key enrollment"
+reset_env
+export FAKE_SB=setup
+printf '\x00\x00\x00\x00\x01' > "$TMPROOT/efivars/SetupMode-8be4df61-93ca-11d2-aa0d-00e098032b8c"
+run "$SB_PATH" --fix --yes
+assert_rc 1 "stops while Setup Mode is still enabled"
+assert_contains "still reports Setup Mode after enrolling" "reports the firmware state"
+assert_contains "To reboot later: systemctl reboot" "suggests a normal reboot"
+assert_not_contains "BIOS action required: enable Secure Boot" "does not send the user to enable Secure Boot yet"
 
 # ==========================================================================
 begin_test "clears immutable efivars and retries key enrollment"

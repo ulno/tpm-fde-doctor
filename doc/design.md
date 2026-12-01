@@ -109,6 +109,9 @@ the reboot into firmware setup is offered but always confirmed.
 
 ## Security model
 
+- PCR 7 is the Secure Boot **policy** register: enabling/disabling Secure Boot or
+  changing PK/KEK/db/dbx changes it. Enroll the token only with Secure Boot
+  enabled in user mode, and re-enroll after key/db changes.
 - PCR 7 is only meaningful when Secure Boot is **enabled in user mode** at
   enrollment time. Enrolling with Secure Boot off would let a rogue boot medium
   unlock the volume.

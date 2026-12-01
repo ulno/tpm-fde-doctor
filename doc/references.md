@@ -41,6 +41,8 @@ Verified on **2026-12-01** (Tavily first, cross-checked with Brave):
 - CachyOS Forum, “Permission error on sudo sbctl enroll-keys --microsoft”
   (immutable efivars on MSI/ThinkPad firmware) —
   <https://discuss.cachyos.org/t/permission-error-on-sudo-sbctl-enroll-keys-microsoft/21182>
+- UAPI.7 Linux TPM PCR Registry (PCR 7 = secure-boot-policy) —
+  <https://uapi-group.org/specifications/specs/linux_tpm_pcr_registry/>
 
 Note: the automatic token activation used here comes from systemd’s
 `systemd-cryptsetup` source (present since v255; verified against v262), not

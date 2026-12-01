@@ -24,7 +24,7 @@
 set -uo pipefail
 
 PROG=${0##*/}
-VERSION=2.5
+VERSION=2.7
 
 DEVICE=""
 NO_SUDO=0
@@ -46,6 +46,8 @@ MKINITCPIO_PCRNEW_MIN=42
 TOKEN_PLUGIN_ENV=${TPM_FDE_TOKEN_PLUGIN:-}
 SBCTL_DB_KEY=${TPM_FDE_SBCTL_DB_KEY:-/var/lib/sbctl/keys/db/db.key}
 BOOT_DIR=${TPM_FDE_BOOT_DIR:-/boot}
+EFIVARS_DIR=${TPM_FDE_EFIVARS_DIR:-/sys/firmware/efi/efivars}
+PCR7_PATH=${TPM_FDE_PCR7_PATH:-/sys/class/tpm/tpm0/pcr-sha256/7}
 EFI_BINARIES=(
     "$BOOT_DIR/EFI/limine/limine_x64.efi"
     "$BOOT_DIR/EFI/BOOT/BOOTX64.EFI"
@@ -76,6 +78,7 @@ debug() {
 # --- state -----------------------------------------------------------------
 ELEVATE_REASON=""
 PROMPT_POSSIBLE=1
+PCR7_VALUE=""
 RESULTS=()
 NEXT_STEPS=()
 EXIT_CODE=0
@@ -399,6 +402,16 @@ slurp() {
     cat "$1" 2>/dev/null || true
 }
 
+# Read the value byte of a UEFI variable (SecureBoot, SetupMode, ...).
+# These efivars are world-readable, so no elevation is needed.
+read_efivar_byte() {
+    local name=$1 f
+    local -a matches=("$EFIVARS_DIR/${name}-"*)
+    f=${matches[0]}
+    [[ -e $f ]] || return 1
+    od -An -t u1 -j4 -N1 "$f" 2>/dev/null | tr -d ' \n'
+}
+
 
 # --- version / generator detection ----------------------------------------
 detect_versions() {
@@ -610,6 +623,18 @@ check_secure_boot() {
     fi
 
     if [[ $setup_line == *[Ee]nabled* ]]; then SB_SETUP=1; else SB_SETUP=0; fi
+
+    # The efivar values are world-readable; use them when the tools were silent.
+    if [[ $SB_STATUS == unknown ]]; then
+        case "$(read_efivar_byte SecureBoot || true)" in
+            1) SB_STATUS=enabled ;;
+            0) SB_STATUS=disabled ;;
+        esac
+    fi
+    if [[ $SB_SETUP -eq 0 && "$(read_efivar_byte SetupMode || true)" == 1 ]]; then
+        SB_SETUP=1
+    fi
+    debug "efivars: SecureBoot=$(read_efivar_byte SecureBoot || echo '?') SetupMode=$(read_efivar_byte SetupMode || echo '?')"
     info "secure boot: source=${sb_source:-none} status=$SB_STATUS setup_mode=$SB_SETUP"
 
     case $SB_STATUS in
@@ -644,6 +669,8 @@ check_tpm() {
     ver=$(slurp /sys/class/tpm/tpm0/tpm_version_major)
     debug "tpm list raw: $list"
     debug "tpm version major: ${ver:-unknown}"
+    PCR7_VALUE=$(slurp "$PCR7_PATH")
+    [[ -n $PCR7_VALUE ]] && info "pcr7: $PCR7_VALUE"
 
     if [[ $list_ok -eq 1 ]]; then
         devline=$(printf '%s\n' "$list" | awk 'NF && $1 != "PATH" {print; exit}')
@@ -1003,6 +1030,27 @@ offer_fix() {
     [[ $reply =~ ^[Yy]$ ]]
 }
 
+# Offer a normal reboot (the user must run the tool again afterwards).
+offer_reboot() {
+    printf '\n    I can reboot now; run this tool again afterwards.\n'
+    if [[ ! -t 0 && ${TPM_FDE_ASSUME_TTY:-0} -ne 1 ]]; then
+        printf '    To reboot later: systemctl reboot\n'
+        return 0
+    fi
+    local reply
+    printf '%s[?]%s Reboot now? [y/N] ' "$C_BLUE" "$C_RESET" >&2
+    read -r reply || return 0
+    if [[ $reply =~ ^[Yy]$ ]]; then
+        if have systemctl; then
+            elevate_why "reboot the system" systemctl reboot || \
+                printf '%s[warn]%s reboot was refused; reboot manually.\n' \
+                    "$C_YELLOW" "$C_RESET" >&2
+        else
+            printf '    systemctl not found; reboot manually.\n'
+        fi
+    fi
+}
+
 # Offer to reboot straight into the firmware (UEFI) setup after a BIOS step.
 offer_firmware_reboot() {
     printf '\n    I can reboot straight into the firmware (UEFI) setup for you.\n'
@@ -1098,8 +1146,9 @@ fix_bios_enable_sb() {
     Your keys are enrolled and the bootloader is signed, but Secure Boot is
     still OFF in the firmware.
 
-    Do NOT enroll the TPM2 token yet: PCR 7 seals the *current* Secure Boot
-    state, and turning Secure Boot on changes it. Enroll after it is enabled.
+    Do NOT enroll the TPM2 token yet: PCR 7 measures the Secure Boot policy
+    (SecureBoot mode + PK/KEK/db/dbx), and it changes when Secure Boot is
+    enabled. A token enrolled now would stop unsealing afterwards.
 
     Reboot into firmware settings (F2/Del/F10/Esc), enable Secure Boot, keep
     your enrolled keys, save and exit.
@@ -1130,6 +1179,25 @@ fix_install_tools() {
     confirm_phase "Install these packages now?" || return 1
     run_cmd "Installing packages" "they are required for the next steps" \
         pacman -S --needed --noconfirm "${pkgs[@]}"
+}
+
+# Verify the EFI loaders are signed. Returns non-zero if any is unsigned.
+verify_bootloader_signatures() {
+    local f bad=0
+    if ! have sbverify; then
+        printf '%s[warn]%s sbsigntools (sbverify) is missing; cannot verify signatures.\n' \
+            "$C_YELLOW" "$C_RESET" >&2
+        return 0
+    fi
+    for f in "${EFI_BINARIES[@]}"; do
+        ELEVATE_QUIET=1 ELEVATE_REASON="check for $f" elevate test -e "$f" 2>/dev/null || continue
+        if ! ELEVATE_QUIET=1 ELEVATE_REASON="verify the signature on $f" \
+                elevate sbverify --list "$f" >/dev/null 2>&1; then
+            bad=1
+            printf '%s[error]%s %s is still unsigned.\n' "$C_RED" "$C_RESET" "$f" >&2
+        fi
+    done
+    [[ $bad -eq 0 ]]
 }
 
 fix_secure_boot() {
@@ -1179,7 +1247,7 @@ fix_secure_boot() {
             "the sbctl post-hook signs the kernels now that keys exist" || return 1
 
         # /boot is frequently unreadable to the invoking user, so probe as root.
-        local f bad=0
+        local f
         for f in "${EFI_BINARIES[@]}"; do
             ELEVATE_QUIET=1 ELEVATE_REASON="check for $f" elevate test -e "$f" 2>/dev/null || continue
             run_cmd "Signing $f" "the firmware must trust it before Secure Boot is enabled" \
@@ -1187,31 +1255,43 @@ fix_secure_boot() {
         done
 
         announce "Verifying the bootloader signatures before you enable Secure Boot."
-        if have sbverify; then
-            for f in "${EFI_BINARIES[@]}"; do
-                ELEVATE_QUIET=1 ELEVATE_REASON="check for $f" elevate test -e "$f" 2>/dev/null || continue
-                if ! ELEVATE_QUIET=1 ELEVATE_REASON="verify the signature on $f" \
-                        elevate sbverify --list "$f" >/dev/null 2>&1; then
-                    bad=1
-                    printf '%s[error]%s %s is still unsigned.\n' "$C_RED" "$C_RESET" "$f" >&2
-                fi
-            done
-        else
-            printf '%s[warn]%s sbsigntools (sbverify) is missing; cannot verify signatures.\n' \
-                "$C_YELLOW" "$C_RESET" >&2
-        fi
-        if [[ $bad -eq 1 ]]; then
+        if ! verify_bootloader_signatures; then
             printf '%s[error]%s Not enabling Secure Boot: an unsigned bootloader would fail to boot.\n' \
                 "$C_RED" "$C_RESET" >&2
             printf '    Your system is unchanged. Fix the signing error above and re-run.\n' >&2
             return 1
         fi
         announce "Bootloader binaries are signed."
+
+        # Writing the Platform Key normally clears Setup Mode. Some firmware only
+        # recomputes it on reboot, and some reject the key. Do not claim success
+        # (or send the user to "enable Secure Boot") until Setup Mode is gone.
+        local sm
+        sm=$(read_efivar_byte SetupMode || true)
+        if [[ $sm == 1 ]]; then
+            announce "The firmware still reports Setup Mode after enrolling the keys."
+            printf '    The keys and signatures are in place. Possible reasons:\n'
+            printf '      - the firmware only recomputes Setup Mode after a reboot, or\n'
+            printf '      - it rejected the key (some HP/MSI firmware does this).\n'
+            printf '    Reboot normally and re-run this tool. If it still reports Setup Mode,\n'
+            printf '    clear the Secure Boot keys / reset to Setup Mode in firmware, boot\n'
+            printf '    back, and run this tool again before enabling Secure Boot.\n'
+            offer_reboot
+            return 1
+        fi
+
         fix_bios_enable_sb
         return 1
     fi
 
     if [[ $keys -eq 1 ]]; then
+        announce "Secure Boot keys are enrolled; verifying the bootloader before enabling."
+        if ! verify_bootloader_signatures; then
+            printf '%s[error]%s Not enabling Secure Boot: an unsigned bootloader would fail to boot.\n' \
+                "$C_RED" "$C_RESET" >&2
+            printf '    Re-run --fix to sign the bootloader first.\n' >&2
+            return 1
+        fi
         fix_bios_enable_sb
     else
         fix_bios_setup_mode
@@ -1263,6 +1343,18 @@ fix_reboot_hint() {
 fix_tpm() {
     if [[ -z $LUKS_DEV ]]; then
         printf '%s[error]%s no LUKS device to enroll.\n' "$C_RED" "$C_RESET" >&2
+        return 1
+    fi
+
+    # PCR 7 is the Secure Boot policy: it changes when Secure Boot is enabled or
+    # when PK/KEK/db/dbx change. Enrolling while Secure Boot is off would seal
+    # the wrong state, so refuse unless it is enabled in user mode.
+    if [[ $SB_STATUS != enabled ]]; then
+        printf '%s[error]%s refusing to enroll the TPM2 token: Secure Boot is not enabled.\n' \
+            "$C_RED" "$C_RESET" >&2
+        printf '    PCR 7 measures the Secure Boot policy (SecureBoot mode + PK/KEK/db/dbx).\n' >&2
+        printf '    Enrolling now would seal the current state; enabling Secure Boot then\n' >&2
+        printf '    changes PCR 7 and the token would stop unsealing. Enable Secure Boot first.\n' >&2
         return 1
     fi
 
@@ -1578,6 +1670,9 @@ dump_report() {
     dsec "LUKS header ($dev)"; dcmd_root cryptsetup luksDump "$dev"
     dsec "keyslots/tokens"; dcmd_root systemd-cryptenroll "$dev"
     dsec "TPM devices"; dcmd_root systemd-cryptenroll --tpm2-device=list
+    dsec "Secure Boot efivars"
+    dcmd sh -c "printf 'SecureBoot='; od -An -t u1 -j4 -N1 '$EFIVARS_DIR'/SecureBoot-* 2>/dev/null; printf 'SetupMode='; od -An -t u1 -j4 -N1 '$EFIVARS_DIR'/SetupMode-* 2>/dev/null"
+    dsec "PCR 7 (secure-boot-policy)"; dcmd cat "$PCR7_PATH"
     dsec "sbctl status"; dcmd_root sbctl status
     dsec "bootctl status"; dcmd bootctl status
     dsec "mkinitcpio"; dcmd cat /etc/mkinitcpio.conf

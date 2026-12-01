@@ -182,6 +182,15 @@ if [[ -n ${FAKE_SYSTEMCTL_MARKER:-} ]]; then printf '%s\n' "$*" >> "$FAKE_SYSTEM
 exit 0
 EOF
 
+# --- fake sbverify (pretend the bootloader is signed) ----------------------
+write_fake "$FAKEBIN/sbverify" <<'EOF'
+if [[ ${FAKE_SBVERIFY_FAIL:-0} == 1 ]]; then echo "No signature found" >&2; exit 1; fi
+exit 0
+EOF
+mkdir -p "$TMPROOT/boot/EFI/limine" "$TMPROOT/boot/EFI/BOOT"
+: > "$TMPROOT/boot/EFI/limine/limine_x64.efi"
+: > "$TMPROOT/boot/EFI/BOOT/BOOTX64.EFI"
+
 # --- fake bootctl / mokutil ----------------------------------------------
 write_fake "$FAKEBIN/bootctl" <<'EOF'
 case "${FAKE_SB:-enabled}" in
@@ -276,7 +285,8 @@ reset_env() {
           FAKE_DRACUT_CONF_D FAKE_UNLOCK_OK FAKE_SUDO_MARKER FAKE_UNDERLYING \
           FAKE_REQUIRE_ROOT FAKE_AS_ROOT FAKE_SYSTEMD_VER FAKE_MKINITCPIO_VER \
           FAKE_PKGS TPM_FDE_TOKEN_PLUGIN TPM_FDE_SBCTL_DB_KEY FAKE_SUDO_NCACHE_FAIL \
-          SUDO_ASKPASS TPM_FDE_ASSUME_TTY RUN_STDIN FAKE_SYSTEMCTL_MARKER
+          SUDO_ASKPASS TPM_FDE_ASSUME_TTY RUN_STDIN FAKE_SYSTEMCTL_MARKER \
+          TPM_FDE_BOOT_DIR FAKE_SBVERIFY_FAIL
 
     export FAKE_ROOT_SOURCE=/dev/mapper/root
     export FAKE_LUKS_VER=2
@@ -288,8 +298,9 @@ reset_env() {
     export FAKE_UNLOCK_OK=1
     export FAKE_SYSTEMD_VER='systemd 262 (262.2-1-arch)'
     export FAKE_MKINITCPIO_VER='mkinitcpio 42.2-1'
-    export FAKE_PKGS='mkinitcpio systemd cryptsetup sbctl tpm2-tss limine limine-mkinitcpio-hook'
+    export FAKE_PKGS='mkinitcpio systemd cryptsetup sbctl sbsigntools tpm2-tss limine limine-mkinitcpio-hook'
     export TPM_FDE_TOKEN_PLUGIN="$TMPROOT/token-plugin.so"
+    export TPM_FDE_BOOT_DIR="$TMPROOT/boot"
     export TPM_FDE_SBCTL_DB_KEY="$TMPROOT/no-sbctl-db.key"
     rm -f "$TMPROOT/no-sbctl-db.key"
     # Mirrors the working CachyOS machine: rd.luks.name=, no explicit tpm2 option.
@@ -397,7 +408,7 @@ assert_contains "[info]" "-v enables verbose"
 
 reset_env; run "$SB_PATH" -V
 assert_rc 0 "-V exits 0"
-assert_contains "tpm-fde-doctor.sh 2.3" "-V prints the version"
+assert_contains "tpm-fde-doctor.sh 2.4" "-V prints the version"
 
 # ==========================================================================
 begin_test "healthy modern CachyOS (auto token, no explicit option)"
@@ -680,11 +691,37 @@ assert_contains "fix mode needs root" "explains the root requirement"
 
 # ==========================================================================
 begin_test "fix mode stops at the BIOS step after enrolling keys"
-reset_env; export FAKE_SB=setup; run "$SB_PATH" --fix --yes
+reset_env
+export FAKE_SB=setup
+export FAKE_SUDO_MARKER="$TMPROOT/sudo-sb"
+rm -f "$FAKE_SUDO_MARKER"
+run "$SB_PATH" --fix --yes
 assert_rc 1 "fix stops for the BIOS action"
 assert_contains "BIOS action required: enable Secure Boot" "tells the user the BIOS step"
 assert_contains "Creating sbctl keys" "announces key creation"
 assert_contains "Enrolling Secure Boot keys" "announces key enrollment"
+assert_contains "Rebuilding initramfs (signing kernels)" "rebuilds to sign kernels"
+assert_contains "Signing /" "signs the EFI binaries"
+assert_contains "/EFI/limine/limine_x64.efi" "signs the Limine EFI"
+assert_file_contains "$FAKE_SUDO_MARKER" "sign -s" "signing runs as root"
+assert_contains "Bootloader binaries are signed." "verifies before enabling"
+assert_contains "Do NOT enroll the TPM2 token yet" "explains why enrollment waits"
+
+# ==========================================================================
+begin_test "fix mode refuses to enable Secure Boot with an unsigned bootloader"
+reset_env
+export FAKE_SB=setup
+export FAKE_SBVERIFY_FAIL=1
+run "$SB_PATH" --fix --yes
+assert_rc 1 "unsigned bootloader stops the fix"
+assert_contains "Not enabling Secure Boot" "refuses to enable Secure Boot"
+assert_not_contains "BIOS action required: enable Secure Boot" "does not advance to the BIOS step"
+
+# ==========================================================================
+begin_test "reports installed Secure Boot tooling"
+reset_env
+run "$SB_PATH"
+assert_contains "sbctl, sbsigntools, tpm2-tss installed" "reports installed tools"
 
 # ==========================================================================
 begin_test "fix mode performs the TPM steps when Secure Boot is ready"

@@ -20,6 +20,7 @@ out of scope.
 | Check | Pass condition |
 | --- | --- |
 | Root device | Root is on a LUKS device (raw `lsblk`, handles `/dev/mapper`, `/dev/dm-*`, LVM-on-LUKS) |
+| Tooling | `sbctl`, `sbsigntools` (`sbsign`/`sbverify`), `tpm2-tss` available (no root needed) |
 | LUKS version | LUKS2, with UUID |
 | Secure Boot | enabled in **user mode** (`sbctl` → `bootctl` → `mokutil`) |
 | TPM | TPM 2.0 enumerated by `systemd-cryptenroll` |
@@ -91,10 +92,15 @@ of the checks. It:
 
 - installs packages only when missing;
 - runs `sbctl` commands only when the firmware is in Setup Mode;
+- creates/enrolls keys, signs the EFI binaries, and rebuilds once so the `sbctl`
+  post-hook signs the kernels;
+- verifies the bootloader with `sbverify` and **stops** if it is still unsigned
+  (enabling Secure Boot with an unsigned loader would fail to boot);
 - stops and prints exact BIOS instructions when a human action is required
   (enter Setup Mode, enable Secure Boot), and offers a firmware-setup reboot;
 - creates a recovery key only when none exists;
-- enrolls/re-enrolls the TPM2 token after confirmation;
+- enrolls/re-enrolls the TPM2 token **only once Secure Boot is on**, because PCR 7
+  seals the current Secure Boot state and enabling it changes that state;
 - rebuilds and verifies the initramfs.
 
 Every phase is announced with a reason. `--dry-run` previews, `--yes` skips

@@ -5,7 +5,7 @@
 with Limine. It reports what is ready, what is missing, and prints exact commands
 to finish the setup. It never enrolls keys, edits configs, or wipes slots.
 
-Current version: **2.3** (tested on CachyOS kernels 7.3.5, systemd 262,
+Current version: **2.4** (tested on CachyOS kernels 7.3.5, systemd 262,
 mkinitcpio 42, Limine).
 
 ## Quick start
@@ -23,7 +23,7 @@ mkinitcpio 42, Limine).
 ./tpm-fde-doctor.sh --fix           # run the setup steps (raises sudo on demand)
 ./tpm-fde-doctor.sh --fix --dry-run # preview the fix plan
 
-./test/test-tpm-fde-doctor.sh   # offline test suite (141 checks)
+./test/test-tpm-fde-doctor.sh   # offline test suite (151 checks)
 ```
 
 Exit codes: `0` = no failed checks, `1` = failed checks, `2` = usage error.
@@ -31,6 +31,7 @@ Exit codes: `0` = no failed checks, `1` = failed checks, `2` = usage error.
 ## What it checks
 
 - The root LUKS device (raw `lsblk`, LVM-on-LUKS aware) and LUKS2 + UUID.
+- Secure Boot tooling: `sbctl`, `sbsigntools`, `tpm2-tss` (checked without root).
 - Secure Boot in **user mode** (`sbctl` → `bootctl` → `mokutil`).
 - TPM 2.0, an enrolled `tpm2` keyslot, and the `systemd-tpm2` token plugin.
 - The initramfs can locate the root (`rd.luks.uuid`/`rd.luks.name`, crypttab, or
@@ -86,10 +87,13 @@ it):
 - installs `sbctl`, `sbsigntools`, and `tpm2-tss` **only if missing**;
 - reads `sbctl status` and tells you the exact BIOS action (enter Setup Mode, or
   enable Secure Boot);
-- creates/enrolls Secure Boot keys, signs the EFI binaries, and runs
-  `sbctl verify` before asking you to enable Secure Boot;
+- creates/enrolls Secure Boot keys, signs the EFI binaries, rebuilds once so the
+  `sbctl` hook signs the kernels, and **verifies the bootloader signature**;
+  it refuses to send you to "enable Secure Boot" if a bootloader binary is
+  still unsigned (an unsigned loader would not boot with Secure Boot on);
 - creates a recovery key if none exists;
-- enrolls the TPM2 token with PCR 7;
+- enrolls the TPM2 token with PCR 7 **only after Secure Boot is on** (enrolling
+  earlier would seal the wrong state);
 - rebuilds the initramfs and verifies the token with a temporary mapping.
 
 It stops only for **BIOS actions and reboots**; everything else is executed by
@@ -143,7 +147,7 @@ recovery keys, PCR 7, verification, and mkinitcpio ≥ 42 re-enrollment — is i
 ./test/test-tpm-fde-doctor.sh -v    # verbose
 ```
 
-The harness is offline and never touches the real system. It covers 141
+The harness is offline and never touches the real system. It covers 151
 assertions, including modern auto-token behavior, legacy systemd, dracut,
 crypttab, mkinitcpio ≥ 42, Secure Boot fallback, `--test-unlock`, `--dump`,
 `--no-sudo`, on-demand elevation (no unnecessary sudo, reason + exact command

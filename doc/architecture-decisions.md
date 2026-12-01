@@ -203,6 +203,22 @@ action mode, keeps both properties. The firmware-setup reboot is the one
 remaining manual step that can be automated safely; it is still gated by a
 confirmation (never auto-rebooted by `--yes`).
 
+### ADR-017 — Sign and verify the bootloader; enroll only with Secure Boot on
+
+**Decision.** In Setup Mode the tool creates/enrolls keys, signs the EFI
+binaries, rebuilds the initramfs once so the `sbctl` post-hook signs the
+kernels, verifies the bootloader signature with `sbverify`, and only then asks
+the user to enable Secure Boot. If a bootloader binary is still unsigned it
+stops instead of advancing. The TPM2 token is enrolled only when Secure Boot is
+enabled in user mode.
+
+**Why.** Enabling Secure Boot with an unsigned Limine/BOOTX64 prevents boot; a
+real target had `/boot` unreadable to the user, so existence checks and
+`sbctl sign` silently skipped the loader. Probing as root and verifying with
+`sbverify` closes that gap. PCR 7 seals the *current* Secure Boot state, so an
+enrollment made while Secure Boot is off would stop working the moment it is
+turned on; the token must wait until the final state is active.
+
 ## Consequences
 
 - The tool stays auditable and zero-dependency, at the cost of manual parsing

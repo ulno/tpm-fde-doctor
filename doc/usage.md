@@ -104,27 +104,35 @@ is needed, and asks before doing anything destructive:
 2. Read `sbctl status` and determine whether the firmware is in Setup Mode, has
    keys enrolled, or already has Secure Boot enabled.
 3. If Setup Mode: `sbctl create-keys` (only if needed), `sbctl enroll-keys -m`,
-   `sbctl sign-all`, and sign the Limine/boot binaries explicitly.
-4. If the firmware needs a BIOS change, print the exact action, offer to reboot
+   `sbctl sign-all`, rebuild the initramfs once so the `sbctl` post-hook signs
+   the kernels, then sign the Limine/BOOTX64 EFI binaries explicitly.
+4. Verify the bootloader with `sbverify`. If it is still unsigned, stop: an
+   unsigned loader will not boot with Secure Boot enabled.
+5. If the firmware needs a BIOS change, print the exact action, offer to reboot
    straight into the firmware setup, and stop:
    - enter Setup Mode / clear Secure Boot keys, or
    - enable Secure Boot with the enrolled keys.
    Re-run `--fix` (or the default command) after the reboot.
-5. If Secure Boot is enabled: create a recovery key if none exists (printed
+6. If Secure Boot is enabled: create a recovery key if none exists (printed
    once; store it offline), enroll the TPM2 token with PCR 7, rebuild the
    initramfs, and verify with `systemd-cryptsetup attach/detach`.
-6. Print the reboot hint.
+7. Print the reboot hint.
+
+The token is enrolled **only after Secure Boot is on**: PCR 7 seals the current
+Secure Boot state, so enrolling while it is off would produce a token that stops
+working once you enable it.
 
 Safety:
 
 - `--dry-run` prints the plan without executing.
 - `--yes` skips confirmations; use it only when you have read the plan.
-- It runs `sbctl verify` before telling you to enable Secure Boot, and warns if
-  unsigned files remain.
+- It never tells you to enable Secure Boot until the bootloader verifies as
+  signed (`sbverify`), and it stops otherwise.
 - It never runs `--wipe-slot=all`. Token replacement uses `--wipe-slot=tpm2`
   after confirmation.
 - TPM enrollment needs an interactive terminal (use `ssh -t` remotely).
-- BIOS actions and reboots remain manual by design.
+- BIOS changes remain manual; the reboot into firmware setup is offered and
+  always confirmed (`--yes` never auto-reboots).
 
 ## Output
 
@@ -174,7 +182,7 @@ works.
 ./test/test-tpm-fde-doctor.sh -v    # verbose
 ```
 
-The harness is offline and never touches the real system. It covers 141
+The harness is offline and never touches the real system. It covers 151
 assertions, including modern auto-token behavior, legacy systemd, dracut,
 crypttab, mkinitcpio ≥ 42, Secure Boot fallback, `--verbose`, `--debug`,
 `--test-unlock`, `--dump`, `--no-sudo`, and on-demand elevation (no unnecessary

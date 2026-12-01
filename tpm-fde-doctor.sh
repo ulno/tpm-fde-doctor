@@ -24,7 +24,7 @@
 set -uo pipefail
 
 PROG=${0##*/}
-VERSION=2.3
+VERSION=2.4
 
 DEVICE=""
 NO_SUDO=0
@@ -45,6 +45,11 @@ SYSTEMD_AUTO_TOKEN_MIN=255
 MKINITCPIO_PCRNEW_MIN=42
 TOKEN_PLUGIN_ENV=${TPM_FDE_TOKEN_PLUGIN:-}
 SBCTL_DB_KEY=${TPM_FDE_SBCTL_DB_KEY:-/var/lib/sbctl/keys/db/db.key}
+BOOT_DIR=${TPM_FDE_BOOT_DIR:-/boot}
+EFI_BINARIES=(
+    "$BOOT_DIR/EFI/limine/limine_x64.efi"
+    "$BOOT_DIR/EFI/BOOT/BOOTX64.EFI"
+)
 
 # --- colors ----------------------------------------------------------------
 if [[ -t 1 && -z $NO_COLOR && ${TERM:-dumb} != dumb ]]; then
@@ -559,6 +564,20 @@ resolve_luks_device() {
 }
 
 # --- checks ----------------------------------------------------------------
+check_tools() {
+    local missing=()
+    have sbctl || pkg_installed sbctl || missing+=(sbctl)
+    have sbsign || pkg_installed sbsigntools || missing+=(sbsigntools)
+    pkg_installed tpm2-tss || missing+=(tpm2-tss)
+    if [[ ${#missing[@]} -eq 0 ]]; then
+        info "tools: sbctl, sbsigntools, tpm2-tss installed"
+        record OK "tools" "sbctl, sbsigntools, tpm2-tss installed"
+    else
+        info "tools missing: ${missing[*]}"
+        record WARN "tools" "missing: ${missing[*]}; --fix installs them"
+    fi
+}
+
 check_secure_boot() {
     local out="" line="" setup_line="" sb_source=""
     if have sbctl; then
@@ -612,10 +631,6 @@ check_secure_boot() {
             record WARN "Secure Boot" "could not determine state (need sudo / sbctl / bootctl)"
             ;;
     esac
-
-    if [[ $SB_STATUS != enabled ]] && ! have sbctl; then
-        record WARN "sbctl" "not installed; --fix installs sbctl + sbsigntools for you"
-    fi
 }
 
 check_tpm() {
@@ -1031,7 +1046,7 @@ fix_bios_setup_mode() {
     Reboot into firmware settings (F2/Del/F10/Esc), find Secure Boot, and choose
     "Clear Secure Boot keys" / "Reset to Setup Mode" / "Delete PK, KEK, db".
     Save and exit. Do NOT enable Secure Boot yet.
-    Boot back into CachyOS and run:
+    Then boot back and run again: it will create/enroll the keys and sign.
         $0 --fix
 EOF
     offer_firmware_reboot
@@ -1041,10 +1056,15 @@ fix_bios_enable_sb() {
     announce "BIOS action required: enable Secure Boot"
     cat <<EOF
 
-    Your keys are enrolled, but Secure Boot is still off.
+    Your keys are enrolled and the bootloader is signed, but Secure Boot is
+    still OFF in the firmware.
+
+    Do NOT enroll the TPM2 token yet: PCR 7 seals the *current* Secure Boot
+    state, and turning Secure Boot on changes it. Enroll after it is enabled.
+
     Reboot into firmware settings (F2/Del/F10/Esc), enable Secure Boot, keep
     your enrolled keys, save and exit.
-    Boot back into CachyOS and run:
+    Then boot back and run again: it will enroll the TPM2 token and verify it.
         $0 --fix
 EOF
     offer_firmware_reboot
@@ -1114,17 +1134,41 @@ fix_secure_boot() {
             sbctl enroll-keys -m || return 1
         run_cmd "Signing EFI binaries" "Secure Boot only boots signed binaries" \
             sbctl sign-all || return 1
-        local f
-        for f in /boot/EFI/limine/limine_x64.efi /boot/EFI/BOOT/BOOTX64.EFI; do
-            [[ -e $f ]] || continue
-            run_cmd "Signing $f" "Limine/firmware must be signed for Secure Boot" \
+
+        # Kernels built before the keys existed are unsigned. On CachyOS/Limine
+        # the sbctl post-hook signs them during an initramfs rebuild.
+        fix_rebuild "Rebuilding initramfs (signing kernels)" \
+            "the sbctl post-hook signs the kernels now that keys exist" || return 1
+
+        # /boot is frequently unreadable to the invoking user, so probe as root.
+        local f bad=0
+        for f in "${EFI_BINARIES[@]}"; do
+            ELEVATE_QUIET=1 ELEVATE_REASON="check for $f" elevate test -e "$f" 2>/dev/null || continue
+            run_cmd "Signing $f" "the firmware must trust it before Secure Boot is enabled" \
                 sbctl sign -s "$f" || return 1
         done
-        announce "Checking Secure Boot signatures before you enable it."
-        if ! elevate_why "verify EFI binaries are signed" sbctl verify; then
-            printf '%s[warn]%s sbctl verify reported unsigned files; review before enabling Secure Boot.\n' \
+
+        announce "Verifying the bootloader signatures before you enable Secure Boot."
+        if have sbverify; then
+            for f in "${EFI_BINARIES[@]}"; do
+                ELEVATE_QUIET=1 ELEVATE_REASON="check for $f" elevate test -e "$f" 2>/dev/null || continue
+                if ! ELEVATE_QUIET=1 ELEVATE_REASON="verify the signature on $f" \
+                        elevate sbverify --list "$f" >/dev/null 2>&1; then
+                    bad=1
+                    printf '%s[error]%s %s is still unsigned.\n' "$C_RED" "$C_RESET" "$f" >&2
+                fi
+            done
+        else
+            printf '%s[warn]%s sbsigntools (sbverify) is missing; cannot verify signatures.\n' \
                 "$C_YELLOW" "$C_RESET" >&2
         fi
+        if [[ $bad -eq 1 ]]; then
+            printf '%s[error]%s Not enabling Secure Boot: an unsigned bootloader would fail to boot.\n' \
+                "$C_RED" "$C_RESET" >&2
+            printf '    Your system is unchanged. Fix the signing error above and re-run.\n' >&2
+            return 1
+        fi
+        announce "Bootloader binaries are signed."
         fix_bios_enable_sb
         return 1
     fi
@@ -1138,6 +1182,8 @@ fix_secure_boot() {
 }
 
 fix_rebuild() {
+    local desc=${1:-"Rebuilding initramfs"}
+    local why=${2:-"it must include the systemd-tpm2 token plugin"}
     local -a cmd=()
     if [[ $GEN == mkinitcpio ]]; then
         if have limine-mkinitcpio; then cmd=(limine-mkinitcpio); else cmd=(mkinitcpio -P); fi
@@ -1150,9 +1196,9 @@ fix_rebuild() {
     fi
 
     announce "I will rebuild the initramfs with: ${cmd[*]}"
-    printf '    why: it must include the systemd-tpm2 token plugin.\n'
+    printf '    why: %s.\n' "$why"
     confirm_phase "Rebuild the initramfs now?" || return 1
-    run_cmd "Rebuilding initramfs" "the new token must be usable at boot" "${cmd[@]}"
+    run_cmd "$desc" "$why" "${cmd[@]}"
 }
 
 fix_verify() {
@@ -1232,7 +1278,8 @@ fix_print_plan() {
     - install missing packages: sbctl, sbsigntools, tpm2-tss
     - inspect sbctl status for Secure Boot / Setup Mode
     - if Setup Mode: sbctl create-keys, sbctl enroll-keys -m, sbctl sign-all
-      then reboot and enable Secure Boot in BIOS
+      rebuild the initramfs (signs kernels), sign Limine/BOOTX64, verify with
+      sbverify, then reboot and enable Secure Boot in BIOS
     - if Secure Boot enabled:
         - create a recovery key if none exists
         - systemd-cryptenroll --tpm2-device=auto --tpm2-pcrs=7 $dev
@@ -1269,6 +1316,7 @@ run_fix() {
 
     detect_versions
     resolve_luks_device || true
+    check_tools
     check_secure_boot
     check_tpm
     check_luks
@@ -1284,6 +1332,7 @@ run_fix() {
     fi
 
     fix_install_tools || return 1
+    check_tools
     check_secure_boot
     if ! fix_secure_boot; then
         return 1
@@ -1550,6 +1599,7 @@ main() {
     detect_versions
     resolve_luks_device || true
 
+    check_tools
     check_secure_boot
     check_tpm
     check_luks

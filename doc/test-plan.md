@@ -60,14 +60,14 @@ To preview without executing:
 
 ## 2. After the final reboot
 
-After the final reboot:
-
 ```bash
 ./tpm-fde-doctor.sh --verbose
 ./tpm-fde-doctor.sh --test-unlock --verbose
 ```
 
-Share both. This is the most useful comparison: before vs after.
+Share both. This is the most useful comparison: before vs after. The tool should
+refuse to send you to "enable Secure Boot" unless the Limine/BOOTX64 loader
+verifies as signed (`sbverify`).
 
 ## 3. Unprivileged diagnostics (safe, no sudo)
 
@@ -127,8 +127,8 @@ Share the last few lines (pass/fail counts).
 
 Before Secure Boot is enabled:
 
-- `Secure Boot`: `FAIL` (disabled)
-- `sbctl`: `WARN` if not installed
+- `tools`: `OK` once sbctl/sbsigntools/tpm2-tss are installed (checked without root)
+- `Secure Boot`: `FAIL` (disabled), then `FAIL` (Setup Mode) until keys are enrolled
 - `LUKS header` / `TPM2 token`: `SKIP` without sudo, `OK`/`FAIL` with sudo
 - `TPM 2.0`: `OK`
 - `TPM token plugin`: `OK`

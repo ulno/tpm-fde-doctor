@@ -24,7 +24,7 @@
 set -uo pipefail
 
 PROG=${0##*/}
-VERSION=2.4
+VERSION=2.5
 
 DEVICE=""
 NO_SUDO=0
@@ -1038,6 +1038,45 @@ run_cmd() {
     return 0
 }
 
+# Enroll the Secure Boot keys, transparently handling the firmware quirk where
+# efivarfs marks PK/KEK/db immutable (common on some MSI/ThinkPad/VM firmware).
+# sbctl then tells you to "chattr -i" the files; we do that and retry.
+run_sbctl_enroll() {
+    local out rc
+    announce "Enrolling Secure Boot keys"
+    printf '    why: this asks the firmware to trust your keys\n'
+    printf '    command (as root): sbctl enroll-keys -m\n'
+    out=$(ELEVATE_QUIET=1 ELEVATE_REASON="enroll the Secure Boot keys" \
+        elevate sbctl enroll-keys -m 2>&1); rc=$?
+    [[ -n $out ]] && printf '%s\n' "$out"
+    [[ $rc -eq 0 ]] && return 0
+
+    if [[ $out == *"File is immutable"* || $out == *"chattr -i"* ]]; then
+        announce "The firmware marks its key variables immutable; clearing that flag and retrying."
+        printf '    why: sbctl cannot write PK/KEK/db while efivarfs marks them immutable.\n'
+        printf '    This removes a file attribute only; it does not change your keys.\n'
+        if ! elevate_why "clear the immutable flag on the EFI key variables" \
+                sh -c 'chattr -i /sys/firmware/efi/efivars/PK-* /sys/firmware/efi/efivars/KEK-* /sys/firmware/efi/efivars/db-* /sys/firmware/efi/efivars/dbx-* 2>/dev/null || true'; then
+            printf '%s[error]%s could not clear the immutable flag on the EFI variables.\n' \
+                "$C_RED" "$C_RESET" >&2
+            return 1
+        fi
+        printf '    command (as root): sbctl enroll-keys -m\n'
+        if ELEVATE_QUIET=1 ELEVATE_REASON="enroll the Secure Boot keys" \
+                elevate sbctl enroll-keys -m; then
+            return 0
+        fi
+        printf '%s[error]%s key enrollment still failed.\n' "$C_RED" "$C_RESET" >&2
+        printf '    If it now reports "permission denied", the firmware may not actually be\n' >&2
+        printf '    in Setup Mode. Reboot to firmware setup, clear the Secure Boot keys /\n' >&2
+        printf '    reset to Setup Mode, save and exit, then re-run.\n' >&2
+        return 1
+    fi
+
+    printf '%s[error]%s sbctl enroll-keys failed.\n' "$C_RED" "$C_RESET" >&2
+    return 1
+}
+
 fix_bios_setup_mode() {
     announce "BIOS action required: enter Setup Mode"
     cat <<EOF
@@ -1130,8 +1169,7 @@ fix_secure_boot() {
         else
             info "sbctl keys already exist; skipping create-keys"
         fi
-        run_cmd "Enrolling Secure Boot keys" "this asks the firmware to trust your keys" \
-            sbctl enroll-keys -m || return 1
+        run_sbctl_enroll || return 1
         run_cmd "Signing EFI binaries" "Secure Boot only boots signed binaries" \
             sbctl sign-all || return 1
 

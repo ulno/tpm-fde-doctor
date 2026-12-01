@@ -5,7 +5,7 @@
 with Limine. It reports what is ready, what is missing, and prints exact commands
 to finish the setup. It never enrolls keys, edits configs, or wipes slots.
 
-Current version: **2.4** (tested on CachyOS kernels 7.3.5, systemd 262,
+Current version: **2.5** (tested on CachyOS kernels 7.3.5, systemd 262,
 mkinitcpio 42, Limine).
 
 ## Quick start
@@ -23,7 +23,7 @@ mkinitcpio 42, Limine).
 ./tpm-fde-doctor.sh --fix           # run the setup steps (raises sudo on demand)
 ./tpm-fde-doctor.sh --fix --dry-run # preview the fix plan
 
-./test/test-tpm-fde-doctor.sh   # offline test suite (151 checks)
+./test/test-tpm-fde-doctor.sh   # offline test suite (156 checks)
 ```
 
 Exit codes: `0` = no failed checks, `1` = failed checks, `2` = usage error.
@@ -91,6 +91,8 @@ it):
   `sbctl` hook signs the kernels, and **verifies the bootloader signature**;
   it refuses to send you to "enable Secure Boot" if a bootloader binary is
   still unsigned (an unsigned loader would not boot with Secure Boot on);
+  if the firmware marks `PK`/`KEK`/`db` immutable, it clears that attribute
+  (`chattr -i`) and retries the enrollment automatically;
 - creates a recovery key if none exists;
 - enrolls the TPM2 token with PCR 7 **only after Secure Boot is on** (enrolling
   earlier would seal the wrong state);
@@ -147,11 +149,12 @@ recovery keys, PCR 7, verification, and mkinitcpio ≥ 42 re-enrollment — is i
 ./test/test-tpm-fde-doctor.sh -v    # verbose
 ```
 
-The harness is offline and never touches the real system. It covers 151
+The harness is offline and never touches the real system. It covers 156
 assertions, including modern auto-token behavior, legacy systemd, dracut,
 crypttab, mkinitcpio ≥ 42, Secure Boot fallback, `--test-unlock`, `--dump`,
 `--no-sudo`, on-demand elevation (no unnecessary sudo, reason + exact command
-when a prompt is due, `-A` only with `--askpass`), and the fake-sudo paths. It
+when a prompt is due, `-A` only with `--askpass`), bootloader signing and
+`sbverify` verification, immutable-efivar recovery, and the fake-sudo paths. It
 also simulates `lsblk` tree characters unless `-r` is used, which catches a
 real device-resolution bug.
 

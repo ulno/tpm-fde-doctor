@@ -78,7 +78,7 @@ sudo ./tpm-fde-doctor.sh --fix    # still works (already root)
 - `systemd-cryptenroll` only accepts device paths, not UUIDs.
 
 **Testing**
-- `./test/test-tpm-fde-doctor.sh` runs an offline, fake-environment suite (151
+- `./test/test-tpm-fde-doctor.sh` runs an offline, fake-environment suite (156
   assertions), including a regression test for `lsblk` tree characters and the
   on-demand sudo paths.
 - Validated on two CachyOS laptops (a working reference and a fresh install)

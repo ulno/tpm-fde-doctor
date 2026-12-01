@@ -32,6 +32,15 @@ Verified on **2026-12-01** (Tavily first, cross-checked with Brave):
   <https://gist.github.com/zerofltexx/d75168b7d2a0b146a5a6e13a397acf07>
 - pr1v8, “Encrypting a running CachyOS install next to Windows” —
   <https://pr1v8.ca/posts/encrypt-running-cachyos-next-to-windows>
+- ArchWiki, “Unified Extensible Firmware Interface/Secure Boot” (sbctl
+  enrollment; `chattr -i` for immutable efivars) —
+  <https://wiki.archlinux.org/title/Unified_Extensible_Firmware_Interface/Secure_Boot>
+- sbctl issue #40, “Add option to add Microsoft/vendor certs to the signature
+  database” (the `File is immutable` + `chattr -i` workaround) —
+  <https://github.com/Foxboron/sbctl/issues/40>
+- CachyOS Forum, “Permission error on sudo sbctl enroll-keys --microsoft”
+  (immutable efivars on MSI/ThinkPad firmware) —
+  <https://discuss.cachyos.org/t/permission-error-on-sudo-sbctl-enroll-keys-microsoft/21182>
 
 Note: the automatic token activation used here comes from systemd’s
 `systemd-cryptsetup` source (present since v255; verified against v262), not

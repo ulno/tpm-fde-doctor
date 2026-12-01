@@ -20,6 +20,35 @@ Check, in order:
 - Check `systemd-cryptenroll --tpm2-device=list` and `/dev/tpmrm0`.
 - A TPM 1.2 device is not usable for this flow.
 
+## `sbctl enroll-keys` fails: "File is immutable"
+
+Some firmware (seen on MSI and some ThinkPad/VM implementations) marks the
+`PK`/`KEK`/`db` EFI variables immutable. `sbctl` then prints:
+
+```
+‼ File is immutable: /sys/firmware/efi/efivars/KEK-...
+You need to chattr -i files in efivarfs
+```
+
+`--fix` handles this automatically: it clears the immutable flag on the
+efivar files and retries the enrollment, explaining why. It only removes a file
+attribute; key material is unchanged.
+
+The manual equivalent (must be in Setup Mode):
+
+```bash
+sudo chattr -i /sys/firmware/efi/efivars/KEK-* \
+               /sys/firmware/efi/efivars/db-*  \
+               /sys/firmware/efi/efivars/PK-*  \
+               /sys/firmware/efi/efivars/dbx-*
+sudo sbctl enroll-keys -m
+```
+
+If the retry then reports `permission denied`, the firmware is not really in
+Setup Mode (some firmware claims it but does not clear the keys). Reboot to
+firmware setup, clear the Secure Boot keys / reset to Setup Mode, save and exit,
+then re-run.
+
 ## Secure Boot is disabled or in Setup Mode
 
 - Put the firmware in Setup Mode, enroll your keys, sign, reboot, then enable

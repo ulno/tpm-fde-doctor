@@ -217,7 +217,9 @@ real target had `/boot` unreadable to the user, so existence checks and
 `sbctl sign` silently skipped the loader. Probing as root and verifying with
 `sbverify` closes that gap. PCR 7 seals the *current* Secure Boot state, so an
 enrollment made while Secure Boot is off would stop working the moment it is
-turned on; the token must wait until the final state is active.
+turned on; the token must wait until the final state is active. Some firmware
+marks `PK`/`KEK`/`db` immutable; the tool clears that flag (`chattr -i`) and
+retries the enrollment, since sbctl cannot write otherwise.
 
 ## Consequences
 

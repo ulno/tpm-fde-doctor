@@ -105,7 +105,9 @@ is needed, and asks before doing anything destructive:
    keys enrolled, or already has Secure Boot enabled.
 3. If Setup Mode: `sbctl create-keys` (only if needed), `sbctl enroll-keys -m`,
    `sbctl sign-all`, rebuild the initramfs once so the `sbctl` post-hook signs
-   the kernels, then sign the Limine/BOOTX64 EFI binaries explicitly.
+   the kernels, then sign the Limine/BOOTX64 EFI binaries explicitly. If the
+   firmware marks `PK`/`KEK`/`db` immutable, it clears that flag (`chattr -i`)
+   and retries the enrollment.
 4. Verify the bootloader with `sbverify`. If it is still unsigned, stop: an
    unsigned loader will not boot with Secure Boot enabled.
 5. If the firmware needs a BIOS change, print the exact action, offer to reboot
@@ -182,7 +184,7 @@ works.
 ./test/test-tpm-fde-doctor.sh -v    # verbose
 ```
 
-The harness is offline and never touches the real system. It covers 151
+The harness is offline and never touches the real system. It covers 156
 assertions, including modern auto-token behavior, legacy systemd, dracut,
 crypttab, mkinitcpio ≥ 42, Secure Boot fallback, `--verbose`, `--debug`,
 `--test-unlock`, `--dump`, `--no-sudo`, and on-demand elevation (no unnecessary

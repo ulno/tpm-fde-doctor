@@ -4,7 +4,7 @@
 
 It builds a throw-away fake environment (fake `PATH`, fake kernels/systemd
 versions, fake LUKS/TPM/bootloader output, fake config files) and runs the
-diagnostic through 151 assertions. It never touches the real system.
+diagnostic through 156 assertions. It never touches the real system.
 
 ```bash
 ./test/test-tpm-fde-doctor.sh       # quiet

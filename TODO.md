@@ -52,6 +52,8 @@ duplicate logic.
   `sbctl`/`systemd-cryptenroll` invocation is required.
 - [ ] Consider automating safe mkinitcpio hook edits and dracut config writes
   (with backups and confirmation) instead of only detecting them.
+- [x] Handle immutable efivars automatically: detect `File is immutable` from
+  `sbctl enroll-keys`, `chattr -i` the PK/KEK/db/dbx variables, and retry.
 - [ ] Add a `--fix --resume` concept if the multi-reboot flow needs clearer
   state tracking.
 

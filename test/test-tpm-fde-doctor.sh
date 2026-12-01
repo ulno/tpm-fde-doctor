@@ -182,6 +182,12 @@ if [[ -n ${FAKE_SYSTEMCTL_MARKER:-} ]]; then printf '%s\n' "$*" >> "$FAKE_SYSTEM
 exit 0
 EOF
 
+# --- fake chattr: records that the immutable flag was cleared --------------
+write_fake "$FAKEBIN/chattr" <<'EOF'
+if [[ -n ${FAKE_SBCTL_UNLOCKED:-} ]]; then printf 'unlocked\n' >> "$FAKE_SBCTL_UNLOCKED"; fi
+exit 0
+EOF
+
 # --- fake sbverify (pretend the bootloader is signed) ----------------------
 write_fake "$FAKEBIN/sbverify" <<'EOF'
 if [[ ${FAKE_SBVERIFY_FAIL:-0} == 1 ]]; then echo "No signature found" >&2; exit 1; fi
@@ -266,6 +272,14 @@ case "${1:-}" in
             *)        exit 1 ;;
         esac
         exit 0 ;;
+    enroll-keys)
+        if [[ ${FAKE_SBCTL_IMMUTABLE:-0} == 1 && ! -e ${FAKE_SBCTL_UNLOCKED:-/nonexistent} ]]; then
+            printf '‼ File is immutable: /sys/firmware/efi/efivars/KEK-8be4df61-93ca-11d2-aa0d-00e098032b8c\n' >&2
+            printf '‼ File is immutable: /sys/firmware/efi/efivars/db-d719b2cb-3d3a-4596-a3bc-dad00e67656f\n' >&2
+            printf 'You need to chattr -i files in efivarfs\n' >&2
+            exit 1
+        fi
+        exit 0 ;;
     verify|sign-all|sign) exit 0 ;;
     *) exit 0 ;;
 esac
@@ -286,7 +300,7 @@ reset_env() {
           FAKE_REQUIRE_ROOT FAKE_AS_ROOT FAKE_SYSTEMD_VER FAKE_MKINITCPIO_VER \
           FAKE_PKGS TPM_FDE_TOKEN_PLUGIN TPM_FDE_SBCTL_DB_KEY FAKE_SUDO_NCACHE_FAIL \
           SUDO_ASKPASS TPM_FDE_ASSUME_TTY RUN_STDIN FAKE_SYSTEMCTL_MARKER \
-          TPM_FDE_BOOT_DIR FAKE_SBVERIFY_FAIL
+          TPM_FDE_BOOT_DIR FAKE_SBVERIFY_FAIL FAKE_SBCTL_IMMUTABLE FAKE_SBCTL_UNLOCKED
 
     export FAKE_ROOT_SOURCE=/dev/mapper/root
     export FAKE_LUKS_VER=2
@@ -408,7 +422,7 @@ assert_contains "[info]" "-v enables verbose"
 
 reset_env; run "$SB_PATH" -V
 assert_rc 0 "-V exits 0"
-assert_contains "tpm-fde-doctor.sh 2.4" "-V prints the version"
+assert_contains "tpm-fde-doctor.sh 2.5" "-V prints the version"
 
 # ==========================================================================
 begin_test "healthy modern CachyOS (auto token, no explicit option)"
@@ -706,6 +720,20 @@ assert_contains "/EFI/limine/limine_x64.efi" "signs the Limine EFI"
 assert_file_contains "$FAKE_SUDO_MARKER" "sign -s" "signing runs as root"
 assert_contains "Bootloader binaries are signed." "verifies before enabling"
 assert_contains "Do NOT enroll the TPM2 token yet" "explains why enrollment waits"
+
+# ==========================================================================
+begin_test "clears immutable efivars and retries key enrollment"
+reset_env
+export FAKE_SB=setup
+export FAKE_SBCTL_IMMUTABLE=1
+export FAKE_SBCTL_UNLOCKED="$TMPROOT/efivars-unlocked"
+rm -f "$FAKE_SBCTL_UNLOCKED"
+run "$SB_PATH" --fix --yes
+assert_rc 1 "fix stops at the BIOS step after recovering"
+assert_contains "File is immutable" "shows the firmware error"
+assert_contains "clearing that flag and retrying" "explains the remediation"
+assert_contains "Bootloader binaries are signed." "continues after the retry"
+assert_file_contains "$FAKE_SBCTL_UNLOCKED" "unlocked" "cleared the immutable flag as root"
 
 # ==========================================================================
 begin_test "fix mode refuses to enable Secure Boot with an unsigned bootloader"

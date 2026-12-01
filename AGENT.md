@@ -37,6 +37,8 @@
 ./tpm-fde-doctor.sh
 ./tpm-fde-doctor.sh --dump
 ./tpm-fde-doctor.sh --test-unlock
+./tpm-fde-doctor.sh --verbose
+./tpm-fde-doctor.sh --debug
 ```
 
 **Interaction model**
@@ -52,7 +54,7 @@
 - `systemd-cryptenroll` only accepts device paths, not UUIDs.
 
 **Testing**
-- `./test/test-tpm-fde-doctor.sh` runs an offline, fake-environment suite (85
+- `./test/test-tpm-fde-doctor.sh` runs an offline, fake-environment suite (96
   assertions), including a regression test for `lsblk` tree characters.
 - Validated on two CachyOS laptops (a working reference and a fresh install)
   on 2026-12-01.

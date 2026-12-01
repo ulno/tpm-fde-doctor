@@ -31,6 +31,8 @@ ASKPASS=0
 DUMP=0
 TEST_UNLOCK=0
 QUIET=0
+VERBOSE=0
+DEBUG=0
 NO_COLOR=${NO_COLOR:-}
 
 # Behaviour thresholds / overrides.
@@ -42,9 +44,23 @@ TOKEN_PLUGIN_ENV=${TPM_FDE_TOKEN_PLUGIN:-}
 if [[ -t 1 && -z $NO_COLOR && ${TERM:-dumb} != dumb ]]; then
     C_RESET=$'\033[0m'; C_BOLD=$'\033[1m'; C_DIM=$'\033[2m'
     C_RED=$'\033[31m'; C_GREEN=$'\033[32m'; C_YELLOW=$'\033[33m'
+    C_BLUE=$'\033[34m'
 else
     C_RESET=""; C_BOLD=""; C_DIM=""; C_RED=""; C_GREEN=""; C_YELLOW=""
+    C_BLUE=""
 fi
+
+# --- logging ---------------------------------------------------------------
+# info goes to stderr only with --verbose/--debug; debug adds command traces.
+info() {
+    [[ $VERBOSE -eq 1 || $DEBUG -eq 1 ]] || return 0
+    printf '%s[info]%s %s\n' "$C_BLUE" "$C_RESET" "$*" >&2
+}
+
+debug() {
+    [[ $DEBUG -eq 1 ]] || return 0
+    printf '%s[debug]%s %s\n' "$C_DIM" "$C_RESET" "$*" >&2
+}
 
 # --- state -----------------------------------------------------------------
 SUDO_CMD=()
@@ -89,6 +105,7 @@ CMD_CRYPTTAB=0
 CMD_ROOTREF=0
 CONFIG_TEXT=""
 CRYPTTAB_TEXT=""
+CONFIG_SOURCES=""
 AUTO_TOKEN_OK=0
 HAD_SKIP=0
 
@@ -110,7 +127,9 @@ Options:
                         throw-away mapping (safe, opt-in).
       --dump            Print a copy-pasteable diagnostic bundle and exit 0.
       --quiet           Only show problems and the summary.
-      --version         Show version and exit.
+  -v, --verbose         Print extra diagnostic details to stderr.
+  -d, --debug           Print command traces and decisions (implies -v).
+  -V, --version         Show version and exit.
 
 Default behaviour asks for sudo once on your terminal (passthrough) and then
 reuses the cached credentials. Over SSH use "ssh -t"; otherwise pass --askpass.
@@ -231,6 +250,7 @@ record() {
 can_escalate() { [[ $EUID -eq 0 || ${#SUDO_CMD[@]} -gt 0 ]]; }
 
 as_root() {
+    debug "as root: $*"
     if [[ $EUID -eq 0 ]]; then
         "$@"
     elif [[ ${#SUDO_CMD[@]} -gt 0 ]]; then
@@ -243,15 +263,21 @@ as_root() {
 # Run unprivileged; if that fails and escalation is available, retry as root.
 run_first() {
     local out rc
+    debug "run (unprivileged): $*"
     out=$("$@" 2>/dev/null); rc=$?
     if [[ $rc -ne 0 ]] && can_escalate; then
+        debug "retry as root: $* (unprivileged rc=$rc)"
         out=$(as_root "$@" 2>/dev/null); rc=$?
     fi
+    debug "rc=$rc: $*"
     printf '%s' "$out"
     return $rc
 }
 
-slurp() { cat "$1" 2>/dev/null || true; }
+slurp() {
+    debug "read: $1"
+    cat "$1" 2>/dev/null || true
+}
 
 init_sudo() {
     [[ $EUID -eq 0 ]] && return 0
@@ -320,6 +346,12 @@ detect_versions() {
     fi
     n=$(first_number_from "$MKINITCPIO_VERSION")
     [[ -n $n ]] && MKINITCPIO_MAJOR=$n
+
+    local sv=${SYSTEMD_VERSION#systemd }
+    local mv=${MKINITCPIO_VERSION#mkinitcpio }
+    mv=${mv//\"/}
+    info "systemd: ${sv:-unknown}"
+    info "mkinitcpio: ${mv:-not installed}"
 }
 
 token_plugin_path() {
@@ -341,13 +373,31 @@ token_plugin_path() {
 
 detect_generator() {
     GEN=unknown
-    if pkg_installed limine-dracut-support; then GEN=dracut; return; fi
-    if pkg_installed limine-mkinitcpio-hook; then GEN=mkinitcpio; return; fi
-    if have mkinitcpio && [[ -n $(slurp /etc/mkinitcpio.conf) ]]; then
-        GEN=mkinitcpio
+    if pkg_installed limine-dracut-support; then
+        GEN=dracut
+        debug "generator: dracut (limine-dracut-support installed)"
+        info "initramfs generator: dracut"
         return
     fi
-    if have dracut; then GEN=dracut; return; fi
+    if pkg_installed limine-mkinitcpio-hook; then
+        GEN=mkinitcpio
+        debug "generator: mkinitcpio (limine-mkinitcpio-hook installed)"
+        info "initramfs generator: mkinitcpio"
+        return
+    fi
+    if have mkinitcpio && [[ -n $(slurp /etc/mkinitcpio.conf) ]]; then
+        GEN=mkinitcpio
+        debug "generator: mkinitcpio (/etc/mkinitcpio.conf)"
+        info "initramfs generator: mkinitcpio (config file)"
+        return
+    fi
+    if have dracut; then
+        GEN=dracut
+        debug "generator: dracut (dracut binary)"
+        info "initramfs generator: dracut (binary)"
+        return
+    fi
+    info "initramfs generator: unknown"
 }
 
 # --- root / LUKS detection -------------------------------------------------
@@ -360,6 +410,7 @@ detect_root_source() {
         src=$(readlink -f "$src" 2>/dev/null || printf '%s' "$src")
     fi
     ROOT_SOURCE=$src
+    debug "findmnt root source: $src"
     return 0
 }
 
@@ -368,19 +419,23 @@ resolve_luks_device() {
 
     if [[ -n $DEVICE ]]; then
         LUKS_DEV=$DEVICE; ROOT_DETECTED=1; ROOT_IS_LUKS=1
+        info "using supplied LUKS device: $DEVICE"
         return 0
     fi
 
     if ! detect_root_source; then
         ROOT_RESOLVE_HINT="could not determine the root source (findmnt)"
+        info "root detection failed: $ROOT_RESOLVE_HINT"
         return 1
     fi
     ROOT_DETECTED=1
+    info "root source: $ROOT_SOURCE"
 
     local src=$ROOT_SOURCE name type in_crypt=0 crypt_path=""
     if have lsblk; then
         while read -r name type; do
             [[ -z ${name:-} ]] && continue
+            debug "lsblk entry: $name ($type)"
             if [[ $type == crypt ]]; then
                 in_crypt=1
                 crypt_path=$name
@@ -389,6 +444,7 @@ resolve_luks_device() {
             if [[ $in_crypt -eq 1 && ( $type == part || $type == disk ) ]]; then
                 LUKS_DEV=$name
                 ROOT_IS_LUKS=1
+                info "resolved LUKS device: $name"
                 return 0
             fi
         done < <(lsblk -rsno NAME,TYPE -p "$src" 2>/dev/null)
@@ -399,9 +455,17 @@ resolve_luks_device() {
         local st dev parent
         st=$(run_first cryptsetup status "${crypt_path##*/}" || true)
         dev=$(printf '%s\n' "$st" | awk '/^[[:space:]]*device:/ {print $2; exit}')
-        if [[ -n $dev ]]; then LUKS_DEV=$dev; ROOT_IS_LUKS=1; return 0; fi
+        if [[ -n $dev ]]; then
+            LUKS_DEV=$dev; ROOT_IS_LUKS=1
+            info "resolved LUKS device via cryptsetup status: $dev"
+            return 0
+        fi
         parent=$(lsblk -rno PKNAME "$crypt_path" 2>/dev/null | head -n1)
-        if [[ -n $parent ]]; then LUKS_DEV="/dev/$parent"; ROOT_IS_LUKS=1; return 0; fi
+        if [[ -n $parent ]]; then
+            LUKS_DEV="/dev/$parent"; ROOT_IS_LUKS=1
+            info "resolved LUKS device via lsblk PKNAME: /dev/$parent"
+            return 0
+        fi
     fi
 
     if [[ $src == /dev/mapper/* || $src == /dev/dm-* ]]; then
@@ -409,31 +473,39 @@ resolve_luks_device() {
         st=$(run_first cryptsetup status "${src##*/}" || true)
         dev=$(printf '%s\n' "$st" | awk '/^[[:space:]]*device:/ {print $2; exit}')
         if [[ -n $dev ]]; then
-            LUKS_DEV=$dev; ROOT_IS_LUKS=1; return 0
+            LUKS_DEV=$dev; ROOT_IS_LUKS=1
+            info "resolved LUKS device via cryptsetup status: $dev"
+            return 0
         fi
         # It is a device-mapper node, so it is probably encrypted, but we cannot
         # resolve the backing partition without root.
         ROOT_IS_LUKS=1
         ROOT_RESOLVE_HINT="could not resolve the backing partition of $src (needs root); use --device"
+        info "$ROOT_RESOLVE_HINT"
         return 0
     fi
 
     ROOT_RESOLVE_HINT="root source $src is not on a LUKS device"
+    info "$ROOT_RESOLVE_HINT"
     return 0
 }
 
 # --- checks ----------------------------------------------------------------
 check_secure_boot() {
-    local out="" line="" setup_line=""
+    local out="" line="" setup_line="" sb_source=""
     if have sbctl; then
         out=$(run_first sbctl status || true)
+        sb_source=sbctl
     fi
     if [[ -z $out ]] && have bootctl; then
         out=$(bootctl status 2>/dev/null || true)
+        sb_source=bootctl
     fi
     if [[ -z $out ]] && have mokutil; then
         out=$(mokutil --sb-state 2>/dev/null || true)
+        sb_source=mokutil
     fi
+    debug "secure boot raw output: $out"
 
     line=$(printf '%s\n' "$out" | grep -i 'secure boot' | head -n1)
     setup_line=$(printf '%s\n' "$out" | grep -i 'setup mode' | head -n1)
@@ -451,6 +523,7 @@ check_secure_boot() {
     fi
 
     if [[ $setup_line == *[Ee]nabled* ]]; then SB_SETUP=1; else SB_SETUP=0; fi
+    info "secure boot: source=${sb_source:-none} status=$SB_STATUS setup_mode=$SB_SETUP"
 
     case $SB_STATUS in
         enabled)
@@ -486,11 +559,14 @@ check_tpm() {
         fi
     fi
     ver=$(slurp /sys/class/tpm/tpm0/tpm_version_major)
+    debug "tpm list raw: $list"
+    debug "tpm version major: ${ver:-unknown}"
 
     if [[ $list_ok -eq 1 ]]; then
         devline=$(printf '%s\n' "$list" | awk 'NF && $1 != "PATH" {print; exit}')
         if [[ -n $devline ]]; then
             path=$(printf '%s\n' "$devline" | awk '{print $1}')
+            info "tpm device: $path (version ${ver:-unknown})"
             if [[ -n $ver && $ver != 2 ]]; then
                 record FAIL "TPM 2.0" "$path reports version $ver; TPM 2.0 is required"
             else
@@ -499,6 +575,7 @@ check_tpm() {
             fi
             return
         fi
+        info "tpm device: none"
         record FAIL "TPM 2.0" "systemd-cryptenroll found no TPM device"
         return
     fi
@@ -534,6 +611,7 @@ check_luks() {
 
     local dump
     dump=$(run_first cryptsetup luksDump "$LUKS_DEV" || true)
+    debug "luksDump raw: $dump"
     if [[ -z $dump ]]; then
         if can_escalate; then
             record FAIL "LUKS header" "cannot read the LUKS header on $LUKS_DEV"
@@ -545,6 +623,7 @@ check_luks() {
 
     LUKS_VER=$(printf '%s\n' "$dump" | awk -F: '/^Version:/ {gsub(/[[:space:]]/,"",$2); print $2; exit}')
     LUKS_UUID=$(printf '%s\n' "$dump" | awk -F: '/^UUID:/ {gsub(/[[:space:]]/,"",$2); print $2; exit}')
+    info "luks: version=${LUKS_VER:-unknown} uuid=${LUKS_UUID:-unknown}"
 
     if [[ $LUKS_VER == 2 ]]; then
         LUKS_OK=1
@@ -568,6 +647,7 @@ check_tpm_token() {
 
     local slots
     slots=$(run_first systemd-cryptenroll "$LUKS_DEV" || true)
+    debug "keyslot listing raw: $slots"
     if [[ -z $slots ]]; then
         if can_escalate; then
             record WARN "TPM2 token" "could not list keyslots of $LUKS_DEV"
@@ -580,9 +660,11 @@ check_tpm_token() {
 
     if printf '%s\n' "$slots" | grep -qiw 'tpm2'; then
         TPM_TOKEN=yes
+        info "tpm2 token: enrolled"
         record OK "TPM2 token" "enrolled in $LUKS_DEV"
     else
         TPM_TOKEN=no
+        info "tpm2 token: missing"
         record FAIL "TPM2 token" "no TPM2 keyslot in $LUKS_DEV"
     fi
 }
@@ -592,9 +674,11 @@ check_token_plugin() {
     if p=$(token_plugin_path); then
         TOKEN_PLUGIN_PATH=$p
         TOKEN_PLUGIN_OK=1
+        info "token plugin: $p"
         record OK "TPM token plugin" "$p"
     else
         TOKEN_PLUGIN_OK=0
+        info "token plugin: missing"
         if [[ $TPM_TOKEN == yes ]]; then
             record WARN "TPM token plugin" "libcryptsetup-token-systemd-tpm2.so not found; auto activation unavailable"
         fi
@@ -604,22 +688,33 @@ check_token_plugin() {
 collect_config() {
     CONFIG_TEXT=""
     CRYPTTAB_TEXT=""
+    CONFIG_SOURCES=""
     local f c
     for f in /proc/cmdline /etc/default/limine /boot/limine.conf \
              /etc/kernel/cmdline /etc/kernel/uki.conf; do
         c=$(slurp "$f")
-        [[ -n $c ]] && CONFIG_TEXT+="[$f]"$'\n'"$c"$'\n'
+        if [[ -n $c ]]; then
+            CONFIG_TEXT+="[$f]"$'\n'"$c"$'\n'
+            CONFIG_SOURCES+="$f "
+            debug "config source: $f (${#c} bytes)"
+        fi
     done
     for f in /etc/limine-entry-tool.d/*.conf; do
         [[ -r $f ]] || continue
         c=$(slurp "$f")
-        [[ -n $c ]] && CONFIG_TEXT+="[$f]"$'\n'"$c"$'\n'
+        if [[ -n $c ]]; then
+            CONFIG_TEXT+="[$f]"$'\n'"$c"$'\n'
+            CONFIG_SOURCES+="$f "
+            debug "config source: $f (${#c} bytes)"
+        fi
     done
     for f in /etc/crypttab /etc/crypttab.initramfs; do
         c=$(slurp "$f")
         if [[ -n $c ]]; then
             CRYPTTAB_TEXT+="[$f]"$'\n'"$c"$'\n'
             CONFIG_TEXT+="[$f]"$'\n'"$c"$'\n'
+            CONFIG_SOURCES+="$f "
+            debug "crypttab source: $f (${#c} bytes)"
         fi
     done
 }
@@ -663,6 +758,10 @@ check_cmdline() {
         AUTO_TOKEN_OK=1
     fi
 
+    info "config sources: ${CONFIG_SOURCES:-none}"
+    info "cmdline flags: tpm2=$CMD_T2 rdluks=$CMD_UUID cryptdevice=$CMD_CRYPTDEVICE crypttab=$CMD_CRYPTTAB rootref=$CMD_ROOTREF"
+    info "auto token activation: $AUTO_TOKEN_OK (systemd=$SYSTEMD_MAJOR plugin=$TOKEN_PLUGIN_OK token=$TPM_TOKEN)"
+
     if [[ $CMD_T2 -eq 1 ]]; then
         record OK "TPM unlock option" "tpm2-device=auto present"
     elif [[ $AUTO_TOKEN_OK -eq 1 ]]; then
@@ -687,6 +786,7 @@ check_initramfs() {
                 conf+=$'\n'$(slurp "$f")
             done
             hooks=$(printf '%s\n' "$conf" | grep -E '^[[:space:]]*HOOKS=' | head -n1)
+            debug "mkinitcpio HOOKS: $hooks"
 
             if [[ -z $hooks ]]; then
                 record WARN "initramfs (mkinitcpio)" "could not read HOOKS from /etc/mkinitcpio.conf"
@@ -711,6 +811,7 @@ check_initramfs() {
                 [[ -r $f ]] || continue
                 conf+=$'\n'$(slurp "$f")
             done
+            debug "dracut config: $conf"
             [[ $conf == *tpm2-tss* ]] && has_tpm2=1
             [[ $conf == *libcryptsetup-token-systemd-tpm2.so* ]] && has_plugin=1
 
@@ -726,9 +827,11 @@ check_initramfs() {
             record WARN "initramfs" "could not determine the initramfs generator"
             ;;
     esac
+    info "initramfs: generator=$GEN ok=$INITRAMFS_OK systemd_hook=$HOOK_HAS_SYSTEMD"
 }
 
 check_mkinitcpio_pcr_change() {
+    info "mkinitcpio major=$MKINITCPIO_MAJOR systemd_hook=$HOOK_HAS_SYSTEMD token=$TPM_TOKEN"
     if [[ $GEN == mkinitcpio && $MKINITCPIO_MAJOR -ge $MKINITCPIO_PCRNEW_MIN \
           && $HOOK_HAS_SYSTEMD -eq 1 && $TPM_TOKEN != no ]]; then
         record WARN "mkinitcpio >=$MKINITCPIO_PCRNEW_MIN" \
@@ -747,6 +850,7 @@ check_test_unlock() {
         return
     fi
 
+    info "testing TPM unlock on $LUKS_DEV"
     local name="tpm-fde-test-$$"
     if run_first systemd-cryptsetup attach "$name" "$LUKS_DEV" none tpm2-device=auto \
             </dev/null >/dev/null 2>&1; then
@@ -972,7 +1076,9 @@ parse_args() {
         case $1 in
             -h|--help) usage; exit 0 ;;
             --steps) steps; exit 0 ;;
-            --version) printf '%s %s\n' "$PROG" "$VERSION"; exit 0 ;;
+            -V|--version) printf '%s %s\n' "$PROG" "$VERSION"; exit 0 ;;
+            -v|--verbose) VERBOSE=1; shift ;;
+            -d|--debug) DEBUG=1; VERBOSE=1; shift ;;
             --device)
                 if [[ $# -lt 2 ]]; then
                     printf 'error: --device needs an argument\n' >&2
@@ -993,6 +1099,8 @@ parse_args() {
 
 main() {
     parse_args "$@"
+    debug "options: device=${DEVICE:-auto} no_sudo=$NO_SUDO askpass=$ASKPASS dump=$DUMP test_unlock=$TEST_UNLOCK quiet=$QUIET verbose=$VERBOSE debug=$DEBUG"
+    info "tpm-fde-doctor $VERSION starting"
     init_sudo
     detect_versions
     resolve_luks_device || true

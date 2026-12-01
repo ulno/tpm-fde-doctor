@@ -112,7 +112,7 @@ checks were skipped.
 systemd/mkinitcpio versions, LUKS/TPM/bootloader output, and config files.
 
 **Why.** The checks are destructive to reproduce on real disks. The harness runs
-anywhere, needs no root, and covers 85 assertions, including legacy systemd,
+anywhere, needs no root, and covers 96 assertions, including legacy systemd,
 dracut, crypttab, mkinitcpio ≥ 42, and the `lsblk` tree-character regression.
 
 ### ADR-011 — Hard rename to `tpm-fde-doctor`
@@ -142,12 +142,23 @@ review notes.
 triggers in `TODO.md` are met.
 
 **Why.** The tool is mostly orchestration of existing CLI tools; it is
-shellcheck-clean, has 85 offline assertions, and the zero-dependency property is
+shellcheck-clean, has 96 offline assertions, and the zero-dependency property is
 valuable for a rescue/diagnostic tool. Python 3.14 is available on the validated
 CachyOS systems, so migration remains feasible, but the rewrite cost and added
 runtime dependency are not justified yet. The triggers are documented in
 `TODO.md` (size, structured `--json` output, PCR policy work, hibernation plus
 multiple distros, or a desire for a `pytest` suite).
+
+### ADR-014 — Verbose/debug tracing to stderr
+
+**Decision.** Add `--verbose`/`-v` for context and `--debug`/`-d` for command
+traces (implying verbose). Both write to stderr and do not change stdout or the
+exit code.
+
+**Why.** Real-target testing needs visibility into detection decisions
+(versions, generator, config sources, unprivileged-to-root retries) without
+polluting the report or `--dump` output. Keeping traces on stderr also lets
+users pipe the report safely.
 
 ## Consequences
 

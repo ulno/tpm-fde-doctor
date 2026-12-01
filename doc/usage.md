@@ -31,7 +31,9 @@ The script has no runtime dependencies beyond the tools it inspects.
 | `--test-unlock` | Try the enrolled token by attaching a throw-away mapping. |
 | `--dump` | Print a copy-pasteable diagnostic bundle and exit 0. |
 | `--quiet` | Only show problems and the summary. |
-| `--version` | Show the version and exit. |
+| `-v`, `--verbose` | Print extra diagnostics to stderr. |
+| `-d`, `--debug` | Print command traces and decisions (implies `-v`). |
+| `-V`, `--version` | Show the version and exit. |
 
 ## Sudo model
 
@@ -49,6 +51,21 @@ ksshaskpass requirement.
   and the summary recommends re-running with sudo.
 - Without a terminal and without passwordless sudo, the script warns and
   continues instead of failing hard.
+
+## Verbose and debug
+
+Both flags write to **stderr**, so the normal report and `--dump` output stay
+clean. They do not change the exit code.
+
+- `--verbose` prints detected versions, the initramfs generator, config sources,
+  and decision flags.
+- `--debug` adds the external commands and their return codes, including
+  unprivileged-to-root retries.
+
+```bash
+./tpm-fde-doctor.sh --verbose
+./tpm-fde-doctor.sh --debug --no-sudo
+```
 
 ## Output
 
@@ -98,7 +115,7 @@ works.
 ./test/test-tpm-fde-doctor.sh -v    # verbose
 ```
 
-The harness is offline and never touches the real system. It covers 85
+The harness is offline and never touches the real system. It covers 96
 assertions, including modern auto-token behavior, legacy systemd, dracut,
-crypttab, mkinitcpio ≥ 42, Secure Boot fallback, `--test-unlock`, `--dump`,
-`--no-sudo`, and the sudo passthrough path.
+crypttab, mkinitcpio ≥ 42, Secure Boot fallback, `--verbose`, `--debug`,
+`--test-unlock`, `--dump`, `--no-sudo`, and the sudo passthrough path.

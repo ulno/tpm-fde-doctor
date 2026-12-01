@@ -39,6 +39,8 @@ duplicate logic.
 
 ## Testing and CI
 
+- [ ] Run `doc/test-plan.md` on the fresh CachyOS laptop and feed the results
+  back into the harness and docs.
 - [ ] Add a CI job that runs `shellcheck -x` and
   `./test/test-tpm-fde-doctor.sh`.
 - [ ] Add a test for `--quiet` and `--version`.

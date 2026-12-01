@@ -16,8 +16,10 @@ mkinitcpio 42, Limine).
 ./tpm-fde-doctor.sh             # diagnose this machine
 ./tpm-fde-doctor.sh --dump      # copy-pasteable bundle for remote help
 ./tpm-fde-doctor.sh --test-unlock
+./tpm-fde-doctor.sh --verbose   # extra diagnostics to stderr
+./tpm-fde-doctor.sh --debug     # command traces (implies --verbose)
 
-./test/test-tpm-fde-doctor.sh   # offline test suite (85 checks)
+./test/test-tpm-fde-doctor.sh   # offline test suite (96 checks)
 ```
 
 Exit codes: `0` = no failed checks, `1` = failed checks, `2` = usage error.
@@ -48,6 +50,18 @@ requirement. Over SSH use `ssh -t`.
 
 See [doc/usage.md](doc/usage.md) for all options and output.
 
+## Verbose / debug
+
+`--verbose` (`-v`) prints the detected systemd/mkinitcpio versions, initramfs
+generator, config sources, and decision flags to stderr. `--debug` (`-d`) adds
+the external commands and their return codes. Neither changes the report or the
+exit code.
+
+```bash
+./tpm-fde-doctor.sh --verbose
+./tpm-fde-doctor.sh --debug --no-sudo
+```
+
 ## Fresh CachyOS + Limine
 
 Fresh 2026 CachyOS installs already ship LUKS2, systemd + `sd-encrypt`, and a
@@ -67,6 +81,7 @@ recovery keys, PCR 7, verification, and mkinitcpio ≥ 42 re-enrollment — is i
 - [Usage and options](doc/usage.md)
 - [Fresh CachyOS + Limine setup](doc/cachyos-limine-setup.md)
 - [Troubleshooting and recovery](doc/troubleshooting.md)
+- [Target-laptop test plan](doc/test-plan.md)
 - [References (verified 2026-12-01)](doc/references.md)
 - [Legacy files (untracked)](doc/legacy.md)
 - [User story: ulno, the nomadic Linux professor](doc/user-story-ulno.md)
@@ -79,7 +94,7 @@ recovery keys, PCR 7, verification, and mkinitcpio ≥ 42 re-enrollment — is i
 ./test/test-tpm-fde-doctor.sh -v    # verbose
 ```
 
-The harness is offline and never touches the real system. It covers 85
+The harness is offline and never touches the real system. It covers 96
 assertions, including modern auto-token behavior, legacy systemd, dracut,
 crypttab, mkinitcpio ≥ 42, Secure Boot fallback, `--test-unlock`, `--dump`,
 `--no-sudo`, and the sudo passthrough path. It also simulates `lsblk` tree

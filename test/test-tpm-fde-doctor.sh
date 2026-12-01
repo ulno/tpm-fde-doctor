@@ -346,6 +346,27 @@ assert_contains "--tpm2-pcrs=7" "steps mentions PCR 7 enrollment"
 assert_contains "Arch news 2026-09-22" "steps mentions the mkinitcpio PCR change"
 
 # ==========================================================================
+begin_test "verbose and debug diagnostics"
+reset_env; run "$SB_PATH" --verbose
+assert_rc 0 "verbose exits 0"
+assert_contains "[info]" "verbose prints info lines"
+assert_contains "systemd:" "verbose shows the systemd version"
+assert_contains "initramfs generator:" "verbose shows the generator"
+
+reset_env; run "$SB_PATH" --debug --no-sudo
+assert_rc 0 "debug exits 0"
+assert_contains "[debug]" "debug prints debug lines"
+assert_contains "run (unprivileged):" "debug traces command execution"
+assert_contains "config sources:" "debug shows config sources"
+
+reset_env; run "$SB_PATH" -v
+assert_contains "[info]" "-v enables verbose"
+
+reset_env; run "$SB_PATH" -V
+assert_rc 0 "-V exits 0"
+assert_contains "tpm-fde-doctor.sh 2.2" "-V prints the version"
+
+# ==========================================================================
 begin_test "healthy modern CachyOS (auto token, no explicit option)"
 reset_env; run "$SB_PATH"
 assert_rc 0 "healthy system exits 0"

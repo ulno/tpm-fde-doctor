@@ -5,7 +5,7 @@
 with Limine. It reports what is ready, what is missing, and prints exact commands
 to finish the setup. It never enrolls keys, edits configs, or wipes slots.
 
-Current version: **2.2** (tested on CachyOS kernels 7.3.5, systemd 262,
+Current version: **2.3** (tested on CachyOS kernels 7.3.5, systemd 262,
 mkinitcpio 42, Limine).
 
 ## Quick start
@@ -13,13 +13,17 @@ mkinitcpio 42, Limine).
 ```bash
 ./tpm-fde-doctor.sh --help      # options
 ./tpm-fde-doctor.sh --steps     # full setup checklist
-./tpm-fde-doctor.sh             # diagnose this machine
+./tpm-fde-doctor.sh             # diagnose, then offer to apply the steps
+./tpm-fde-doctor.sh --check     # diagnose only, never offer or change anything
 ./tpm-fde-doctor.sh --dump      # copy-pasteable bundle for remote help
 ./tpm-fde-doctor.sh --test-unlock
 ./tpm-fde-doctor.sh --verbose   # extra diagnostics to stderr
 ./tpm-fde-doctor.sh --debug     # command traces (implies --verbose)
 
-./test/test-tpm-fde-doctor.sh   # offline test suite (96 checks)
+./tpm-fde-doctor.sh --fix           # run the setup steps (raises sudo on demand)
+./tpm-fde-doctor.sh --fix --dry-run # preview the fix plan
+
+./test/test-tpm-fde-doctor.sh   # offline test suite (141 checks)
 ```
 
 Exit codes: `0` = no failed checks, `1` = failed checks, `2` = usage error.
@@ -39,16 +43,61 @@ Exit codes: `0` = no failed checks, `1` = failed checks, `2` = usage error.
 
 See [doc/design.md](doc/design.md) for the full check table and security model.
 
+## Default behaviour
+
+Running with no flags diagnoses the machine and then makes **one** offer to apply
+the missing steps automatically. Decline (or run `--check`) to stop at the
+report; run `--fix` to start immediately. Nothing is changed before you accept.
+
+When a BIOS action is needed, the tool offers to reboot straight into the
+firmware (UEFI) setup (`systemctl reboot --firmware-setup`) so you don't have to
+time a key press at POST. You are always asked first — `--yes` never auto-reboots.
+
 ## Sudo
 
-The default is **passthrough**: the script asks for your password once on the
-terminal with `sudo -v`, then reuses the cached credentials. No ksshaskpass
-requirement. Over SSH use `ssh -t`.
+**Elevation is on demand.** The script does not run `sudo -v` up front. It only
+asks for sudo at the moment a privileged read or action is actually needed, and
+before the prompt it prints **why** root is needed and the exact command it will
+run. A second privileged step reuses sudo's cached credentials, so you are
+normally asked once. It works like `nebula-manager`'s `elevate` helper: no
+ksshaskpass requirement, no homework.
 
-- `--askpass` opts into `sudo -A` with an askpass helper.
-- `--no-sudo` runs unprivileged checks; privileged ones are reported as `SKIP`.
+- Over SSH, use `ssh -t` so sudo can prompt on the terminal.
+- `--askpass` opts into `sudo -A` with `ksshaskpass`, `ssh-askpass`, or
+  `x11-ssh-askpass` for GUI / no-terminal contexts.
+- `--no-sudo` never calls sudo; privileged checks become `SKIP` instead of
+  failing.
+
+Example prompt you will see only when a password is needed:
+
+```
+[?] Administrator privileges required: read the LUKS header on /dev/nvme0n1p2
+    command: sudo cryptsetup luksDump /dev/nvme0n1p2
+```
 
 See [doc/usage.md](doc/usage.md) for all options and output.
+
+## Fix mode
+
+`./tpm-fde-doctor.sh --fix` (or accepting the offer at the end of a normal run)
+performs the steps the tool can (it raises sudo by itself, only when a step needs
+it):
+
+- installs `sbctl`, `sbsigntools`, and `tpm2-tss` **only if missing**;
+- reads `sbctl status` and tells you the exact BIOS action (enter Setup Mode, or
+  enable Secure Boot);
+- creates/enrolls Secure Boot keys, signs the EFI binaries, and runs
+  `sbctl verify` before asking you to enable Secure Boot;
+- creates a recovery key if none exists;
+- enrolls the TPM2 token with PCR 7;
+- rebuilds the initramfs and verifies the token with a temporary mapping.
+
+It stops only for **BIOS actions and reboots**; everything else is executed by
+the tool. Each phase is announced with its reason and asks for confirmation.
+At a BIOS step it offers to reboot into the firmware setup for you. Use `--yes`
+for non-interactive runs (this never auto-reboots) and `--dry-run` to preview.
+It never runs `--wipe-slot=all`; to replace a token it uses `--wipe-slot=tpm2`
+after confirmation.
 
 ## Verbose / debug
 
@@ -94,11 +143,13 @@ recovery keys, PCR 7, verification, and mkinitcpio ≥ 42 re-enrollment — is i
 ./test/test-tpm-fde-doctor.sh -v    # verbose
 ```
 
-The harness is offline and never touches the real system. It covers 96
+The harness is offline and never touches the real system. It covers 141
 assertions, including modern auto-token behavior, legacy systemd, dracut,
 crypttab, mkinitcpio ≥ 42, Secure Boot fallback, `--test-unlock`, `--dump`,
-`--no-sudo`, and the sudo passthrough path. It also simulates `lsblk` tree
-characters unless `-r` is used, which catches a real device-resolution bug.
+`--no-sudo`, on-demand elevation (no unnecessary sudo, reason + exact command
+when a prompt is due, `-A` only with `--askpass`), and the fake-sudo paths. It
+also simulates `lsblk` tree characters unless `-r` is used, which catches a
+real device-resolution bug.
 
 Validated on two CachyOS laptops (a working reference and a fresh install) on
 2026-12-01.

@@ -1,11 +1,15 @@
 # Design and checks
 
-`tpm-fde-doctor` is a **read-only** diagnostic. It never enrolls keys, edits
-configs, converts containers, or wipes slots. It answers three questions:
+`tpm-fde-doctor` diagnoses the boot chain and can apply the missing steps. It
+never enrolls keys, edits configs, converts containers, or wipes slots without
+explicit consent. It answers three questions:
 
 1. Is the current boot chain ready for TPM2-backed LUKS2 unlocking?
 2. If not, exactly what is missing?
-3. Which commands finish the job safely?
+3. Which steps finish the job safely — and can the tool do them now?
+
+The default run reports and then makes one offer to apply the steps; `--check` is
+the strictly read-only mode and `--fix` starts the action mode immediately.
 
 The target is Arch-based systems (CachyOS, Arch Linux) with a LUKS2 root,
 mkinitcpio or dracut, and Limine (or a UKI/cmdline setup). GRUB and booster are
@@ -70,10 +74,32 @@ works.
 | `OK` | Check passed |
 | `FAIL` | Required prerequisite missing/unusable |
 | `WARN` | Not fatal, but review it (e.g. mkinitcpio ≥ 42, skipped token state) |
-| `SKIP` | Needs root and `--no-sudo` was used |
+| `SKIP` | A check needs root and elevation was not possible (`--no-sudo`, no terminal, declined) |
+
+Privileges are requested **on demand** (see the sudo model in
+[usage.md](usage.md#sudo-model)). Each privileged read/action is attempted
+unprivileged first and, when root is needed, the tool prints the reason and exact
+command before asking.
 
 Exit codes: `0` = no failed checks, `1` = failed checks, `2` = usage error.
 Skipped checks are not failures but prevent an “all good” claim.
+
+## Fix mode
+
+`--fix` (also offered at the end of the default run) is an action layer on top
+of the checks. It:
+
+- installs packages only when missing;
+- runs `sbctl` commands only when the firmware is in Setup Mode;
+- stops and prints exact BIOS instructions when a human action is required
+  (enter Setup Mode, enable Secure Boot), and offers a firmware-setup reboot;
+- creates a recovery key only when none exists;
+- enrolls/re-enrolls the TPM2 token after confirmation;
+- rebuilds and verifies the initramfs.
+
+Every phase is announced with a reason. `--dry-run` previews, `--yes` skips
+confirmations, and `--wipe-slot=all` is never used. BIOS changes remain manual;
+the reboot into firmware setup is offered but always confirmed.
 
 ## Security model
 

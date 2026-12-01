@@ -16,14 +16,15 @@
 #
 # Exit status: 0 = no failed checks, 1 = problems found, 2 = usage error.
 #
-# Sudo: by default the script asks once on your terminal (passthrough) and then
-# reuses the cached credentials. Over SSH use `ssh -t`. Use --askpass only when
-# no terminal is available, or --no-sudo to run unprivileged checks only.
+# Sudo: elevation is on demand. The script only calls sudo at the moment a
+# privileged read or action is actually needed, explains why, and shows the
+# exact command before the password prompt. Over SSH use `ssh -t`; use
+# --askpass only when there is no terminal, or --no-sudo for unprivileged runs.
 
 set -uo pipefail
 
 PROG=${0##*/}
-VERSION=2.2
+VERSION=2.3
 
 DEVICE=""
 NO_SUDO=0
@@ -33,12 +34,17 @@ TEST_UNLOCK=0
 QUIET=0
 VERBOSE=0
 DEBUG=0
+FIX=0
+CHECK=0
+DRY_RUN=0
+YES=0
 NO_COLOR=${NO_COLOR:-}
 
 # Behaviour thresholds / overrides.
 SYSTEMD_AUTO_TOKEN_MIN=255
 MKINITCPIO_PCRNEW_MIN=42
 TOKEN_PLUGIN_ENV=${TPM_FDE_TOKEN_PLUGIN:-}
+SBCTL_DB_KEY=${TPM_FDE_SBCTL_DB_KEY:-/var/lib/sbctl/keys/db/db.key}
 
 # --- colors ----------------------------------------------------------------
 if [[ -t 1 && -z $NO_COLOR && ${TERM:-dumb} != dumb ]]; then
@@ -63,7 +69,8 @@ debug() {
 }
 
 # --- state -----------------------------------------------------------------
-SUDO_CMD=()
+ELEVATE_REASON=""
+PROMPT_POSSIBLE=1
 RESULTS=()
 NEXT_STEPS=()
 EXIT_CODE=0
@@ -125,14 +132,23 @@ Options:
                         terminal prompt (for GUI / non-TTY contexts only).
       --test-unlock     Try the enrolled TPM2 token now by attaching a
                         throw-away mapping (safe, opt-in).
+      --fix             Perform the missing setup steps: install tools, enroll
+                        Secure Boot keys, enroll the TPM2 token, rebuild, verify.
+                        Stops only for BIOS actions and reboots.
+      --check           Diagnose only: never offer or run fixes (read-only).
+                        Without --fix or --check the report is followed by a
+                        single offer to run the setup automatically.
+      --dry-run         With --fix, print the plan without executing anything.
+  -y, --yes             Do not ask for confirmation (use with --fix).
       --dump            Print a copy-pasteable diagnostic bundle and exit 0.
       --quiet           Only show problems and the summary.
   -v, --verbose         Print extra diagnostic details to stderr.
   -d, --debug           Print command traces and decisions (implies -v).
   -V, --version         Show version and exit.
 
-Default behaviour asks for sudo once on your terminal (passthrough) and then
-reuses the cached credentials. Over SSH use "ssh -t"; otherwise pass --askpass.
+Sudo is requested on demand: only when a check or action needs root, this tool
+prints why and the exact command, then asks once. Over SSH use "ssh -t"; use
+--askpass when there is no terminal, or --no-sudo for unprivileged runs.
 
 Note: on systemd >= $SYSTEMD_AUTO_TOKEN_MIN, an enrolled systemd-tpm2 token is used
 automatically when no key file is configured, so an explicit
@@ -144,6 +160,12 @@ steps() {
     cat <<'EOF'
 TPM2-backed full-disk encryption - setup checklist
 ==================================================
+
+Quick path (recommended)
+    ./tpm-fde-doctor.sh --fix
+    It installs tools, enrolls keys, and enrolls the token, stopping only for
+    BIOS actions and reboots. Use --dry-run to preview the plan. It raises sudo
+    only when needed and tells you why.
 
 0. Safety first
    - Keep your existing passphrase keyslot. Never wipe it.
@@ -247,27 +269,120 @@ record() {
     return 0
 }
 
-can_escalate() { [[ $EUID -eq 0 || ${#SUDO_CMD[@]} -gt 0 ]]; }
+# --- privilege handling ----------------------------------------------------
+# On-demand elevation, following nebula-manager's lib/system.sh: never run
+# `sudo -v` up front and never tell the user to copy commands. When an action
+# genuinely needs root we explain *why* and run that single command via sudo,
+# so a password is only requested at the moment it is needed.
 
-as_root() {
-    debug "as root: $*"
-    if [[ $EUID -eq 0 ]]; then
-        "$@"
-    elif [[ ${#SUDO_CMD[@]} -gt 0 ]]; then
-        "${SUDO_CMD[@]}" "$@"
-    else
-        return 1
-    fi
+is_root() { [[ ${EUID:-$(id -u)} -eq 0 ]]; }
+
+sudo_available() { [[ $NO_SUDO -eq 0 ]] && have sudo; }
+
+# Can a privileged action still be attempted? (root, or sudo is allowed)
+can_escalate() { is_root || sudo_available; }
+
+# Resolve an askpass helper once when --askpass is requested.
+resolve_askpass() {
+    [[ $ASKPASS -eq 1 ]] || return 0
+    [[ -n ${SUDO_ASKPASS:-} ]] && return 0
+    local p
+    for p in ksshaskpass ssh-askpass x11-ssh-askpass; do
+        if have "$p"; then
+            SUDO_ASKPASS=$(command -v "$p")
+            export SUDO_ASKPASS
+            return 0
+        fi
+    done
+    printf '%s[warn]%s --askpass requested but no askpass helper found; using the terminal\n' \
+        "$C_YELLOW" "$C_RESET" >&2
+    return 1
 }
 
-# Run unprivileged; if that fails and escalation is available, retry as root.
+# Decide once whether sudo can prompt at all (terminal present, or askpass).
+# Computed in the parent shell so command substitutions see the same value.
+init_privilege_state() {
+    PROMPT_POSSIBLE=0
+    if [[ $ASKPASS -eq 1 && -n ${SUDO_ASKPASS:-} ]]; then PROMPT_POSSIBLE=1; return 0; fi
+    if [[ ${TPM_FDE_ASSUME_TTY:-0} -eq 1 ]]; then PROMPT_POSSIBLE=1; return 0; fi
+    if [[ -t 0 || -t 2 ]]; then PROMPT_POSSIBLE=1; fi
+    return 0
+}
+
+# elevate <cmd> [args...]
+# Runs the command directly when already root, otherwise through sudo. Before a
+# password prompt it states the reason (ELEVATE_REASON) and the exact command.
+# ELEVATE_QUIET=1 suppresses that narration (callers that already announced).
+elevate() {
+    (( $# )) || return 2
+    if is_root; then
+        debug "root: $*"
+        "$@"
+        return $?
+    fi
+    if [[ $NO_SUDO -eq 1 ]]; then
+        [[ ${ELEVATE_QUIET:-0} -eq 1 ]] || \
+            printf '%s[warn]%s needs root but --no-sudo is set: %s\n' \
+                "$C_YELLOW" "$C_RESET" "$*" >&2
+        return 1
+    fi
+    if ! have sudo; then
+        [[ ${ELEVATE_QUIET:-0} -eq 1 ]] || \
+            printf '%s[error]%s needs root but sudo is not installed: %s\n' \
+                "$C_RED" "$C_RESET" "$*" >&2
+        return 1
+    fi
+
+    local -a sudo_cmd=(sudo)
+    [[ $ASKPASS -eq 1 && -n ${SUDO_ASKPASS:-} ]] && sudo_cmd=(sudo -A)
+
+    if ! sudo -n true 2>/dev/null; then
+        # Credentials are not cached, so sudo would have to prompt.
+        if [[ $PROMPT_POSSIBLE -eq 0 ]]; then
+            debug "no terminal or askpass for a sudo prompt; skipping elevation: $*"
+            return 1
+        fi
+        if [[ ${ELEVATE_QUIET:-0} -eq 0 ]]; then
+            printf '%s[?]%s Administrator privileges required: %s\n' \
+                "$C_BLUE" "$C_RESET" "${ELEVATE_REASON:-run $1}" >&2
+            printf '    command: %s %s\n' "${sudo_cmd[*]}" "$*" >&2
+        fi
+    fi
+
+    debug "elevate: ${sudo_cmd[*]} $*"
+    if ! "${sudo_cmd[@]}" "$@"; then
+        [[ ${ELEVATE_QUIET:-0} -eq 1 ]] || \
+            printf '%s[error]%s elevation failed or was declined: %s %s\n' \
+                "$C_RED" "$C_RESET" "${sudo_cmd[*]}" "$*" >&2
+        return 1
+    fi
+    return 0
+}
+
+elevate_why() { local why=$1; shift; ELEVATE_REASON=$why elevate "$@"; }
+
+# Run <cmd> unprivileged only; used for probes that work without root.
 run_first() {
     local out rc
     debug "run (unprivileged): $*"
     out=$("$@" 2>/dev/null); rc=$?
+    debug "rc=$rc: $*"
+    printf '%s' "$out"
+    return $rc
+}
+
+# Run <cmd> unprivileged; if it fails, retry once as root with a reason. Used
+# for read-only probes the kernel restricts to root (LUKS header, keyslots).
+probe_root() {
+    local why=$1; shift
+    local out rc
+    debug "probe (unprivileged): $*"
+    out=$("$@" 2>/dev/null); rc=$?
     if [[ $rc -ne 0 ]] && can_escalate; then
-        debug "retry as root: $* (unprivileged rc=$rc)"
-        out=$(as_root "$@" 2>/dev/null); rc=$?
+        debug "probe retry as root: $* (rc=$rc)"
+        # Keep stderr attached so the reason/exact command is visible to the
+        # user before sudo prompts; stdout (the data we want) is captured.
+        out=$(ELEVATE_REASON="$why" elevate "$@"); rc=$?
     fi
     debug "rc=$rc: $*"
     printf '%s' "$out"
@@ -279,53 +394,6 @@ slurp() {
     cat "$1" 2>/dev/null || true
 }
 
-init_sudo() {
-    [[ $EUID -eq 0 ]] && return 0
-    [[ $NO_SUDO -eq 1 ]] && return 0
-
-    if ! have sudo; then
-        printf '%s[warn]%s sudo not found; privileged checks will be skipped\n' \
-            "$C_YELLOW" "$C_RESET" >&2
-        return 0
-    fi
-
-    if [[ $ASKPASS -eq 1 ]]; then
-        if [[ -z ${SUDO_ASKPASS:-} ]]; then
-            if have ksshaskpass; then SUDO_ASKPASS=$(command -v ksshaskpass)
-            elif have ssh-askpass; then SUDO_ASKPASS=$(command -v ssh-askpass)
-            elif have x11-ssh-askpass; then SUDO_ASKPASS=$(command -v x11-ssh-askpass)
-            fi
-        fi
-        if [[ -z ${SUDO_ASKPASS:-} ]]; then
-            printf '%s[warn]%s --askpass requested but no askpass helper found; using terminal\n' \
-                "$C_YELLOW" "$C_RESET" >&2
-        else
-            export SUDO_ASKPASS
-            SUDO_CMD=(sudo -A)
-            return 0
-        fi
-    fi
-
-    # Passthrough: let sudo prompt on the controlling terminal exactly once.
-    if [[ -t 0 || -t 1 || -t 2 ]]; then
-        if sudo -v; then
-            SUDO_CMD=(sudo -n)
-            return 0
-        fi
-        printf '%s[warn]%s sudo authentication failed; continuing with unprivileged checks\n' \
-            "$C_YELLOW" "$C_RESET" >&2
-        return 0
-    fi
-
-    if sudo -n true 2>/dev/null; then
-        SUDO_CMD=(sudo -n)
-    else
-        printf '%s[warn]%s no terminal for a sudo prompt and passwordless sudo is unavailable\n' \
-            "$C_YELLOW" "$C_RESET" >&2
-        printf '%s[warn]%s re-run over "ssh -t" for full checks, or use --no-sudo\n' \
-            "$C_YELLOW" "$C_RESET" >&2
-    fi
-}
 
 # --- version / generator detection ----------------------------------------
 detect_versions() {
@@ -453,7 +521,7 @@ resolve_luks_device() {
     # Fallbacks for unusual layouts / containers that hide the dm tree.
     if [[ -n $crypt_path ]]; then
         local st dev parent
-        st=$(run_first cryptsetup status "${crypt_path##*/}" || true)
+        st=$(probe_root "resolve the LUKS backing device behind $crypt_path" cryptsetup status "${crypt_path##*/}" || true)
         dev=$(printf '%s\n' "$st" | awk '/^[[:space:]]*device:/ {print $2; exit}')
         if [[ -n $dev ]]; then
             LUKS_DEV=$dev; ROOT_IS_LUKS=1
@@ -470,7 +538,7 @@ resolve_luks_device() {
 
     if [[ $src == /dev/mapper/* || $src == /dev/dm-* ]]; then
         local st dev
-        st=$(run_first cryptsetup status "${src##*/}" || true)
+        st=$(probe_root "resolve the LUKS backing device behind $src" cryptsetup status "${src##*/}" || true)
         dev=$(printf '%s\n' "$st" | awk '/^[[:space:]]*device:/ {print $2; exit}')
         if [[ -n $dev ]]; then
             LUKS_DEV=$dev; ROOT_IS_LUKS=1
@@ -480,7 +548,7 @@ resolve_luks_device() {
         # It is a device-mapper node, so it is probably encrypted, but we cannot
         # resolve the backing partition without root.
         ROOT_IS_LUKS=1
-        ROOT_RESOLVE_HINT="could not resolve the backing partition of $src (needs root); use --device"
+        ROOT_RESOLVE_HINT="could not resolve the backing partition of $src; run as root (without --no-sudo) or pass --device"
         info "$ROOT_RESOLVE_HINT"
         return 0
     fi
@@ -546,7 +614,7 @@ check_secure_boot() {
     esac
 
     if [[ $SB_STATUS != enabled ]] && ! have sbctl; then
-        record WARN "sbctl" "not installed; install sbctl + sbsigntools to enroll Secure Boot keys"
+        record WARN "sbctl" "not installed; --fix installs sbctl + sbsigntools for you"
     fi
 }
 
@@ -601,7 +669,11 @@ check_luks() {
         NO_LUKS=1; return
     fi
     if [[ -z $LUKS_DEV ]]; then
-        record SKIP "LUKS header" "${ROOT_RESOLVE_HINT:-could not resolve the LUKS partition}; re-run with sudo or pass --device"
+        if [[ -n $ROOT_RESOLVE_HINT ]]; then
+            record SKIP "LUKS header" "$ROOT_RESOLVE_HINT"
+        else
+            record SKIP "LUKS header" "could not resolve the LUKS partition; re-run as root or pass --device"
+        fi
         return
     fi
     if ! have cryptsetup; then
@@ -610,13 +682,13 @@ check_luks() {
     fi
 
     local dump
-    dump=$(run_first cryptsetup luksDump "$LUKS_DEV" || true)
+    dump=$(probe_root "read the LUKS header on $LUKS_DEV" cryptsetup luksDump "$LUKS_DEV" || true)
     debug "luksDump raw: $dump"
     if [[ -z $dump ]]; then
-        if can_escalate; then
+        if is_root; then
             record FAIL "LUKS header" "cannot read the LUKS header on $LUKS_DEV"
         else
-            record SKIP "LUKS header" "needs root; re-run with sudo for full checks"
+            record SKIP "LUKS header" "needs root; run with sudo or --askpass for full checks"
         fi
         return
     fi
@@ -646,13 +718,13 @@ check_tpm_token() {
     fi
 
     local slots
-    slots=$(run_first systemd-cryptenroll "$LUKS_DEV" || true)
+    slots=$(probe_root "list the LUKS keyslots of $LUKS_DEV" systemd-cryptenroll "$LUKS_DEV" || true)
     debug "keyslot listing raw: $slots"
     if [[ -z $slots ]]; then
-        if can_escalate; then
+        if is_root; then
             record WARN "TPM2 token" "could not list keyslots of $LUKS_DEV"
         else
-            record SKIP "TPM2 token" "needs root; re-run with sudo"
+            record SKIP "TPM2 token" "needs root; run with sudo or --askpass"
         fi
         TPM_TOKEN=unknown
         return
@@ -769,7 +841,7 @@ check_cmdline() {
     elif [[ $TPM_TOKEN == no ]]; then
         record WARN "TPM unlock option" "no tpm2-device=auto; enrolling a token is the missing step"
     elif [[ $TPM_TOKEN == unknown ]]; then
-        record WARN "TPM unlock option" "cannot verify token state without root; re-run with sudo"
+        record WARN "TPM unlock option" "token state unknown; run without --no-sudo (or as root) to verify"
     else
         record FAIL "TPM unlock option" "missing tpm2-device=auto and auto token activation unavailable (systemd $SYSTEMD_MAJOR, plugin=$TOKEN_PLUGIN_OK)"
     fi
@@ -835,7 +907,7 @@ check_mkinitcpio_pcr_change() {
     if [[ $GEN == mkinitcpio && $MKINITCPIO_MAJOR -ge $MKINITCPIO_PCRNEW_MIN \
           && $HOOK_HAS_SYSTEMD -eq 1 && $TPM_TOKEN != no ]]; then
         record WARN "mkinitcpio >=$MKINITCPIO_PCRNEW_MIN" \
-            "PCRs 0-7/9/12-14 changed (Arch news 2026-09-22); re-enroll TPM2 tokens created before the update"
+            "if auto-unlock broke after the update, re-enroll (Arch news 2026-09-22); --test-unlock checks it"
     fi
 }
 
@@ -852,14 +924,378 @@ check_test_unlock() {
 
     info "testing TPM unlock on $LUKS_DEV"
     local name="tpm-fde-test-$$"
-    if run_first systemd-cryptsetup attach "$name" "$LUKS_DEV" none tpm2-device=auto \
-            </dev/null >/dev/null 2>&1; then
-        run_first systemd-cryptsetup detach "$name" </dev/null >/dev/null 2>&1 || true
+    if probe_root "test the TPM2 token on $LUKS_DEV" systemd-cryptsetup attach "$name" "$LUKS_DEV" none tpm2-device=auto \
+            </dev/null >/dev/null; then
+        probe_root "detach the test mapping" systemd-cryptsetup detach "$name" </dev/null >/dev/null 2>&1 || true
         record OK "TPM unlock test" "the TPM2 token unlocked $LUKS_DEV"
     else
-        run_first systemd-cryptsetup detach "$name" </dev/null >/dev/null 2>&1 || true
+        probe_root "detach the test mapping" systemd-cryptsetup detach "$name" </dev/null >/dev/null 2>&1 || true
         record FAIL "TPM unlock test" "the token could not unlock (PCR/Secure Boot state changed?)"
     fi
+}
+
+# --- fix mode --------------------------------------------------------------
+announce() { printf '\n%s==>%s %s\n' "$C_BOLD" "$C_RESET" "$*"; }
+
+confirm() {
+    [[ $YES -eq 1 ]] && return 0
+    local reply
+    if [[ ! -t 0 && ${TPM_FDE_ASSUME_TTY:-0} -ne 1 ]]; then
+        printf '%s[skip]%s no interactive terminal for confirmation: %s\n' \
+            "$C_YELLOW" "$C_RESET" "$1" >&2
+        return 1
+    fi
+    printf '%s[?]%s %s [y/N] ' "$C_BLUE" "$C_RESET" "$1" >&2
+    read -r reply || return 1
+    [[ $reply =~ ^[Yy]$ ]]
+}
+
+confirm_phase() { confirm "$1"; }
+
+pause_for_user() {
+    [[ $YES -eq 1 || ( ! -t 0 && ${TPM_FDE_ASSUME_TTY:-0} -ne 1 ) ]] && return 0
+    local _
+    read -r -p "$1 " _ || true
+}
+
+# --- offer to fix (default interactive flow) --------------------------------
+# The default run diagnoses and then offers to apply the steps once. --check
+# suppresses the offer, --fix starts immediately, and --no-sudo or a
+# non-interactive context never offers.
+fix_needed() {
+    [[ $NO_LUKS -eq 1 ]] && return 1
+    [[ $SB_STATUS != enabled ]] && return 0
+    [[ $LUKS_OK -eq 1 && $TPM_TOKEN != yes ]] && return 0
+    if ! have sbctl || ! have sbsign || ! pkg_installed tpm2-tss; then return 0; fi
+    return 1
+}
+
+can_offer_fix() {
+    [[ $FIX -eq 1 || $CHECK -eq 1 || $DUMP -eq 1 || $NO_SUDO -eq 1 ]] && return 1
+    [[ $PROMPT_POSSIBLE -eq 1 ]] || return 1
+    fix_needed
+}
+
+offer_fix() {
+    can_offer_fix || return 1
+    announce "Setup can be automated."
+    printf '    I will install missing tools (sbctl/sbsigntools/tpm2-tss), enroll\n'
+    printf '    Secure Boot keys and the TPM2 token, rebuild, and verify. You keep\n'
+    printf '    control of BIOS changes and reboots; this tool stops for those.\n'
+    local reply
+    printf '%s[?]%s Start the automatic setup now? [y/N] ' "$C_BLUE" "$C_RESET" >&2
+    read -r reply || return 1
+    [[ $reply =~ ^[Yy]$ ]]
+}
+
+# Offer to reboot straight into the firmware (UEFI) setup after a BIOS step.
+offer_firmware_reboot() {
+    printf '\n    I can reboot straight into the firmware (UEFI) setup for you.\n'
+    if [[ ! -t 0 && ${TPM_FDE_ASSUME_TTY:-0} -ne 1 ]]; then
+        printf '    To do it later: sudo systemctl reboot --firmware-setup\n'
+        return 0
+    fi
+    local reply
+    printf '%s[?]%s Reboot into firmware setup now? [y/N] ' "$C_BLUE" "$C_RESET" >&2
+    read -r reply || return 0
+    if [[ $reply =~ ^[Yy]$ ]]; then
+        if have systemctl; then
+            elevate_why "reboot into the firmware (UEFI) setup" \
+                systemctl reboot --firmware-setup || \
+                printf '%s[warn]%s firmware-setup reboot was refused; reboot manually.\n' \
+                    "$C_YELLOW" "$C_RESET" >&2
+        else
+            printf '    systemctl not found; reboot manually into the firmware.\n'
+        fi
+    fi
+}
+
+run_cmd() {
+    local desc=$1 reason=$2
+    shift 2
+    announce "$desc"
+    printf '    why: %s\n' "$reason"
+    printf '    command (as root): %s\n' "$*"
+    if ! ELEVATE_QUIET=1 ELEVATE_REASON="$reason" elevate "$@"; then
+        printf '%s[error]%s command failed: %s\n' "$C_RED" "$C_RESET" "$*" >&2
+        return 1
+    fi
+    return 0
+}
+
+fix_bios_setup_mode() {
+    announce "BIOS action required: enter Setup Mode"
+    cat <<EOF
+
+    The firmware is not in Setup Mode and no sbctl keys are enrolled.
+    Reboot into firmware settings (F2/Del/F10/Esc), find Secure Boot, and choose
+    "Clear Secure Boot keys" / "Reset to Setup Mode" / "Delete PK, KEK, db".
+    Save and exit. Do NOT enable Secure Boot yet.
+    Boot back into CachyOS and run:
+        $0 --fix
+EOF
+    offer_firmware_reboot
+}
+
+fix_bios_enable_sb() {
+    announce "BIOS action required: enable Secure Boot"
+    cat <<EOF
+
+    Your keys are enrolled, but Secure Boot is still off.
+    Reboot into firmware settings (F2/Del/F10/Esc), enable Secure Boot, keep
+    your enrolled keys, save and exit.
+    Boot back into CachyOS and run:
+        $0 --fix
+EOF
+    offer_firmware_reboot
+}
+
+fix_install_tools() {
+    local pkgs=()
+    have sbctl || pkgs+=(sbctl)
+    have sbsign || pkgs+=(sbsigntools)
+    pkg_installed tpm2-tss || pkgs+=(tpm2-tss)
+
+    if [[ ${#pkgs[@]} -eq 0 ]]; then
+        info "required tools already installed"
+        return 0
+    fi
+    if ! have pacman; then
+        printf '%s[error]%s pacman not found; install these packages manually: %s\n' \
+            "$C_RED" "$C_RESET" "${pkgs[*]}" >&2
+        return 1
+    fi
+
+    announce "I will install: ${pkgs[*]}"
+    printf '    why: sbctl/sbsigntools manage Secure Boot keys and signing; tpm2-tss provides TPM2 support.\n'
+    confirm_phase "Install these packages now?" || return 1
+    run_cmd "Installing packages" "they are required for the next steps" \
+        pacman -S --needed --noconfirm "${pkgs[@]}"
+}
+
+fix_secure_boot() {
+    if ! have sbctl; then
+        printf '%s[error]%s sbctl is not available after installation.\n' "$C_RED" "$C_RESET" >&2
+        return 1
+    fi
+
+    local out setup_line secure_line sb_enabled=0 setup=0 keys=0
+    out=$(elevate_why "read the Secure Boot state with sbctl" sbctl status 2>/dev/null || true)
+    debug "sbctl status: $out"
+    if [[ -z $out ]]; then
+        printf '%s[error]%s could not read sbctl status.\n' "$C_RED" "$C_RESET" >&2
+        return 1
+    fi
+    setup_line=$(printf '%s\n' "$out" | grep -i 'setup mode' | head -n1)
+    secure_line=$(printf '%s\n' "$out" | grep -i 'secure boot' | head -n1)
+    [[ $secure_line == *[Ee]nabled* ]] && sb_enabled=1
+    [[ $setup_line == *[Ee]nabled* ]] && setup=1
+    if ELEVATE_QUIET=1 ELEVATE_REASON="check for existing Secure Boot keys" elevate test -f "$SBCTL_DB_KEY" 2>/dev/null; then
+        keys=1
+    fi
+    info "sbctl: secure_boot=$sb_enabled setup_mode=$setup keys=$keys"
+
+    if [[ $sb_enabled -eq 1 ]]; then
+        announce "Secure Boot is enabled; continuing to the TPM step."
+        return 0
+    fi
+
+    if [[ $setup -eq 1 ]]; then
+        announce "Secure Boot is in Setup Mode; I will create/enroll keys and sign."
+        printf '    why: the firmware must trust your bootloader and kernel before PCR 7 is meaningful.\n'
+        confirm_phase "Create/enroll Secure Boot keys and sign binaries now?" || return 1
+        if [[ $keys -eq 0 ]]; then
+            run_cmd "Creating sbctl keys" "no local Secure Boot keys were found" \
+                sbctl create-keys || return 1
+        else
+            info "sbctl keys already exist; skipping create-keys"
+        fi
+        run_cmd "Enrolling Secure Boot keys" "this asks the firmware to trust your keys" \
+            sbctl enroll-keys -m || return 1
+        run_cmd "Signing EFI binaries" "Secure Boot only boots signed binaries" \
+            sbctl sign-all || return 1
+        local f
+        for f in /boot/EFI/limine/limine_x64.efi /boot/EFI/BOOT/BOOTX64.EFI; do
+            [[ -e $f ]] || continue
+            run_cmd "Signing $f" "Limine/firmware must be signed for Secure Boot" \
+                sbctl sign -s "$f" || return 1
+        done
+        announce "Checking Secure Boot signatures before you enable it."
+        if ! elevate_why "verify EFI binaries are signed" sbctl verify; then
+            printf '%s[warn]%s sbctl verify reported unsigned files; review before enabling Secure Boot.\n' \
+                "$C_YELLOW" "$C_RESET" >&2
+        fi
+        fix_bios_enable_sb
+        return 1
+    fi
+
+    if [[ $keys -eq 1 ]]; then
+        fix_bios_enable_sb
+    else
+        fix_bios_setup_mode
+    fi
+    return 1
+}
+
+fix_rebuild() {
+    local -a cmd=()
+    if [[ $GEN == mkinitcpio ]]; then
+        if have limine-mkinitcpio; then cmd=(limine-mkinitcpio); else cmd=(mkinitcpio -P); fi
+    elif [[ $GEN == dracut ]]; then
+        if have limine-dracut; then cmd=(limine-dracut); else cmd=(dracut -f --regenerate-all); fi
+    else
+        printf '%s[warn]%s unknown initramfs generator; rebuild manually.\n' \
+            "$C_YELLOW" "$C_RESET" >&2
+        return 0
+    fi
+
+    announce "I will rebuild the initramfs with: ${cmd[*]}"
+    printf '    why: it must include the systemd-tpm2 token plugin.\n'
+    confirm_phase "Rebuild the initramfs now?" || return 1
+    run_cmd "Rebuilding initramfs" "the new token must be usable at boot" "${cmd[@]}"
+}
+
+fix_verify() {
+    [[ -n $LUKS_DEV ]] || return 0
+    announce "I will test the token with a temporary mapping."
+    printf '    why: prove the token unlocks before you reboot.\n'
+    local name="tpm-fde-test-$$"
+    if ELEVATE_QUIET=1 ELEVATE_REASON="test the TPM2 token" elevate systemd-cryptsetup attach "$name" "$LUKS_DEV" none tpm2-device=auto \
+            </dev/null >/dev/null 2>&1; then
+        ELEVATE_QUIET=1 ELEVATE_REASON="detach the test mapping" elevate systemd-cryptsetup detach "$name" </dev/null >/dev/null 2>&1 || true
+        announce "TPM unlock test succeeded."
+    else
+        ELEVATE_QUIET=1 ELEVATE_REASON="detach the test mapping" elevate systemd-cryptsetup detach "$name" </dev/null >/dev/null 2>&1 || true
+        printf '%s[warn]%s token did not unlock; the passphrase still works. Re-run with --debug.\n' \
+            "$C_YELLOW" "$C_RESET" >&2
+    fi
+}
+
+fix_reboot_hint() {
+    announce "Next step: reboot to test auto-unlock."
+    printf '    If the passphrase prompt appears, run: sudo %s --debug\n' "$0"
+}
+
+fix_tpm() {
+    if [[ -z $LUKS_DEV ]]; then
+        printf '%s[error]%s no LUKS device to enroll.\n' "$C_RED" "$C_RESET" >&2
+        return 1
+    fi
+
+    if [[ $TPM_TOKEN == yes ]]; then
+        if [[ $GEN == mkinitcpio && $MKINITCPIO_MAJOR -ge $MKINITCPIO_PCRNEW_MIN ]]; then
+            announce "mkinitcpio >= $MKINITCPIO_PCRNEW_MIN changed PCRs; I will re-enroll the token."
+            printf '    why: a token created before the update may no longer unseal.\n'
+            confirm_phase "Re-enroll the TPM2 token now?" || return 1
+            run_cmd "Re-enrolling TPM2 token" "refresh the PCR 7 policy" \
+                systemd-cryptenroll --wipe-slot=tpm2 --tpm2-device=auto --tpm2-pcrs=7 "$LUKS_DEV" \
+                || return 1
+            fix_rebuild || return 1
+        fi
+        fix_verify
+        fix_reboot_hint
+        return 0
+    fi
+
+    local slots
+    slots=$(ELEVATE_QUIET=1 ELEVATE_REASON="list the LUKS keyslots" elevate systemd-cryptenroll "$LUKS_DEV" 2>/dev/null || true)
+    if ! printf '%s\n' "$slots" | grep -qiw 'recovery'; then
+        announce "I will create a recovery key; it will be printed once."
+        printf '    why: it is the fallback if the TPM state changes.\n'
+        confirm_phase "Create a recovery key now?" || return 1
+        run_cmd "Creating recovery key" "store it offline; it can unlock the disk" \
+            systemd-cryptenroll --recovery-key "$LUKS_DEV" || return 1
+        pause_for_user "Store the recovery key offline, then press Enter to continue..."
+    else
+        info "recovery key already present; skipping"
+    fi
+
+    announce "I will enroll the TPM2 token with PCR 7."
+    printf '    why: PCR 7 ties the key to Secure Boot state; you will be asked for your LUKS passphrase.\n'
+    if [[ ! -t 0 && ${TPM_FDE_ASSUME_TTY:-0} -ne 1 ]]; then
+        printf '%s[error]%s TPM enrollment needs an interactive terminal; use ssh -t.\n' \
+            "$C_RED" "$C_RESET" >&2
+        return 1
+    fi
+    confirm_phase "Enroll the TPM2 token now?" || return 1
+    run_cmd "Enrolling TPM2 token" "this creates the sealed key" \
+        systemd-cryptenroll --tpm2-device=auto --tpm2-pcrs=7 "$LUKS_DEV" || return 1
+    fix_rebuild || return 1
+    fix_verify
+    fix_reboot_hint
+}
+
+fix_print_plan() {
+    local dev="${LUKS_DEV:-/dev/<luks-partition>}"
+    announce "Dry-run plan (no commands will run)"
+    cat <<EOF
+    - install missing packages: sbctl, sbsigntools, tpm2-tss
+    - inspect sbctl status for Secure Boot / Setup Mode
+    - if Setup Mode: sbctl create-keys, sbctl enroll-keys -m, sbctl sign-all
+      then reboot and enable Secure Boot in BIOS
+    - if Secure Boot enabled:
+        - create a recovery key if none exists
+        - systemd-cryptenroll --tpm2-device=auto --tpm2-pcrs=7 $dev
+        - rebuild the initramfs
+        - verify with systemd-cryptsetup attach/detach
+    - reboot to test auto-unlock
+EOF
+}
+
+run_fix() {
+    announce "Fix mode: I will perform the setup steps I can."
+    printf '    I will stop only for BIOS actions or reboots; the rest is run by this tool.\n'
+    printf '    Root is needed to: install packages, read the LUKS header, enroll Secure Boot keys,\n'
+    printf '    sign EFI binaries, write the initramfs, and enroll the TPM2 token.\n'
+
+    if [[ $DRY_RUN -eq 0 ]]; then
+        if [[ $NO_SUDO -eq 1 ]]; then
+            printf '%s[error]%s fix mode needs root; --no-sudo only works with --dry-run.\n' \
+                "$C_RED" "$C_RESET" >&2
+            return 1
+        fi
+        if ! is_root && ! have sudo; then
+            printf '%s[error]%s fix mode needs root, but sudo is not installed.\n' \
+                "$C_RED" "$C_RESET" >&2
+            return 1
+        fi
+        if ! is_root && [[ $PROMPT_POSSIBLE -eq 0 ]] && ! sudo -n true 2>/dev/null; then
+            printf '%s[error]%s fix mode needs privileged steps, but no sudo password can be asked here.\n' \
+                "$C_RED" "$C_RESET" >&2
+            printf '    run it on a terminal, over "ssh -t", or with --askpass.\n' >&2
+            return 1
+        fi
+    fi
+
+    detect_versions
+    resolve_luks_device || true
+    check_secure_boot
+    check_tpm
+    check_luks
+    check_tpm_token
+    check_token_plugin
+    check_cmdline
+    check_initramfs
+    check_mkinitcpio_pcr_change
+
+    if [[ $DRY_RUN -eq 1 ]]; then
+        fix_print_plan
+        return 0
+    fi
+
+    fix_install_tools || return 1
+    check_secure_boot
+    if ! fix_secure_boot; then
+        return 1
+    fi
+
+    check_tpm
+    check_luks
+    check_tpm_token
+    check_token_plugin
+    check_cmdline
+    check_initramfs
+    fix_tpm
 }
 
 # --- next steps ------------------------------------------------------------
@@ -879,24 +1315,19 @@ If root is encrypted on another device, re-run:
     fi
 
     if [[ $SB_STATUS != enabled ]]; then
-        add_step "Enable Secure Boot with your own keys. Install the tools, put the firmware in
-Setup Mode, then enroll:
-    sudo pacman -S sbctl sbsigntools   # if not installed
-    sudo sbctl status
-    sudo sbctl create-keys          # only once
-    sudo sbctl enroll-keys -m       # -m keeps Microsoft keys (Windows / option ROMs)
-    sudo sbctl sign-all
-    sudo sbctl status               # expect: Secure Boot: enabled, Setup Mode: disabled
-Then reboot, enable Secure Boot in the firmware UI, and verify again."
+        add_step "Secure Boot is not enabled. Let this tool do the setup:
+    $0 --fix
+It installs sbctl/sbsigntools only if missing, reads sbctl status, and stops
+only with the exact BIOS action (enter Setup Mode, or enable Secure Boot).
+After that it creates/enrolls/signs the keys and continues. Full recipe:
+doc/cachyos-limine-setup.md."
     fi
 
     if [[ $TPM_OK -eq 0 ]]; then
         add_step "Enable TPM 2.0 in the firmware ('TPM Device', 'Security Device Support',
-'PTT' or 'AMD fTPM'). Install the userspace stack if needed:
-    sudo pacman -S tpm2-tss
-After reboot verify:
-    cat /sys/class/tpm/tpm0/tpm_version_major   # must print 2
-    systemd-cryptenroll --tpm2-device=list"
+'PTT' or 'AMD fTPM'). The userspace stack (tpm2-tss) is installed by:
+    $0 --fix
+After a reboot, list the device with: systemd-cryptenroll --tpm2-device=list"
     fi
 
     if [[ $LUKS_NEEDS_CONVERT -eq 1 ]]; then
@@ -939,40 +1370,35 @@ initramfs. Then run: sudo limine-mkinitcpio"
     fi
 
     if [[ $TPM_TOKEN != yes && $LUKS_OK -eq 1 ]]; then
-        add_step "Create an offline recovery key, then enroll the TPM2 token
-(Secure Boot must be enabled in user mode for PCR 7):
-    sudo systemd-cryptenroll --recovery-key $dev
-    sudo systemd-cryptenroll --tpm2-device=auto --tpm2-pcrs=7 $dev
-Keep your passphrase keyslot. To replace an existing TPM2 token add: --wipe-slot=tpm2
-On systemd >= 255 the token is auto-used when no key file is configured, so no
-cmdline change is needed afterwards. Rebuild the initramfs:
-    sudo limine-mkinitcpio      # CachyOS/Limine; plain Arch: sudo mkinitcpio -P"
+        add_step "The TPM2 token is missing. Let this tool create it:
+    $0 --fix
+It creates a recovery key if needed, enrolls the token with PCR 7, rebuilds the
+initramfs, and verifies it. You will be asked for your LUKS passphrase; keep
+your passphrase keyslot."
     fi
 
     if [[ $GEN == mkinitcpio && $MKINITCPIO_MAJOR -ge $MKINITCPIO_PCRNEW_MIN \
           && $HOOK_HAS_SYSTEMD -eq 1 && $TPM_TOKEN == yes ]]; then
         add_step "mkinitcpio >= $MKINITCPIO_PCRNEW_MIN changed PCR measurements (Arch news
-2026-09-22). If the token predates that update, re-enroll it:
-    sudo systemd-cryptenroll --wipe-slot=tpm2 --tpm2-device=auto --tpm2-pcrs=7 $dev
-    sudo limine-mkinitcpio"
+2026-09-22). Only if auto-unlock stopped working after that update, re-enroll
+the token (confirm first with: $PROG --test-unlock):
+    $0 --fix
+It re-enrolls with --wipe-slot=tpm2 and rebuilds the initramfs for you."
     fi
 
     if [[ $HAD_SKIP -eq 1 ]]; then
-        add_step "Some checks were skipped because they need root. Re-run with sudo for a
-complete diagnosis (over SSH use 'ssh -t'):
-    sudo \"$0\""
+        add_step "Some checks need root and were skipped (--no-sudo was given, or no
+terminal was available for a sudo prompt). Re-run without --no-sudo on a
+terminal (over SSH: use 'ssh -t'), or add --askpass."
     fi
 
     if [[ $TPM_TOKEN == yes ]]; then
-        add_step "Verify the token before relying on it (no reboot required):
-    sudo systemd-cryptsetup attach tpm-test $dev none tpm2-device=auto
-    sudo systemd-cryptsetup detach tpm-test
-or: $PROG --test-unlock
+        add_step "The token is enrolled. Verify it now (no reboot required):
+    $0 --test-unlock
 Keep a recovery key offline and never remove the passphrase slot."
     elif [[ $LUKS_OK -eq 1 ]]; then
         add_step "After enrolling (step above), verify before rebooting:
-    sudo systemd-cryptsetup attach tpm-test $dev none tpm2-device=auto
-    sudo systemd-cryptsetup detach tpm-test"
+    $0 --test-unlock"
     fi
 }
 
@@ -1016,7 +1442,7 @@ print_summary() {
         printf '\n'
         label="Recommended hardening / verification"
     elif [[ $fails -eq 0 ]]; then
-        printf '\nNo failures, but %d check(s) were skipped (run with sudo for full results).\n' "$skips"
+        printf '\nNo failures, but %d check(s) were skipped (re-run without --no-sudo for full results).\n' "$skips"
         [[ $warns -gt 0 ]] && printf '(%d warning(s))\n' "$warns"
         label="Recommended hardening / verification"
     else
@@ -1029,6 +1455,11 @@ print_summary() {
 
     if [[ ${#NEXT_STEPS[@]} -gt 0 ]]; then
         printf '\n%s%s%s\n' "$C_BOLD" "$label" "$C_RESET"
+        if can_offer_fix; then
+            printf 'I can apply the applicable steps for you below; use --check for a report only.\n'
+        else
+            printf 'Run with --fix to apply these steps automatically; --check only reports.\n'
+        fi
         local i=1 s
         for s in "${NEXT_STEPS[@]}"; do
             printf '\n%d) %s\n' "$i" "$s"
@@ -1039,7 +1470,10 @@ print_summary() {
 
 dsec() { printf '\n### %s\n' "$*"; }
 dcmd() { printf '$ %s\n' "$*"; "$@" 2>&1 | sed 's/^/  /' || true; }
-dcmd_root() { printf '$ sudo %s\n' "$*"; as_root "$@" 2>&1 | sed 's/^/  /' || true; }
+dcmd_root() {
+    printf '$ sudo %s\n' "$*"
+    ELEVATE_QUIET=1 ELEVATE_REASON="collect root-only state for the dump" elevate "$@" 2>&1 | sed 's/^/  /' || true
+}
 
 dump_report() {
     local dev="${LUKS_DEV:-/dev/<unknown>}"
@@ -1089,6 +1523,10 @@ parse_args() {
             --no-sudo) NO_SUDO=1; shift ;;
             --askpass) ASKPASS=1; shift ;;
             --test-unlock) TEST_UNLOCK=1; shift ;;
+            --fix) FIX=1; shift ;;
+            --check) CHECK=1; shift ;;
+            --dry-run) DRY_RUN=1; shift ;;
+            -y|--yes) YES=1; shift ;;
             --dump) DUMP=1; shift ;;
             --quiet) QUIET=1; shift ;;
             --) shift; break ;;
@@ -1099,9 +1537,16 @@ parse_args() {
 
 main() {
     parse_args "$@"
-    debug "options: device=${DEVICE:-auto} no_sudo=$NO_SUDO askpass=$ASKPASS dump=$DUMP test_unlock=$TEST_UNLOCK quiet=$QUIET verbose=$VERBOSE debug=$DEBUG"
+    debug "options: device=${DEVICE:-auto} no_sudo=$NO_SUDO askpass=$ASKPASS dump=$DUMP test_unlock=$TEST_UNLOCK fix=$FIX check=$CHECK dry_run=$DRY_RUN yes=$YES quiet=$QUIET verbose=$VERBOSE debug=$DEBUG"
     info "tpm-fde-doctor $VERSION starting"
-    init_sudo
+    if [[ $FIX -eq 1 ]]; then
+        resolve_askpass || true
+        init_privilege_state
+        run_fix
+        exit $?
+    fi
+    resolve_askpass || true
+    init_privilege_state
     detect_versions
     resolve_luks_device || true
 
@@ -1121,6 +1566,11 @@ main() {
     if [[ $DUMP -eq 1 ]]; then
         dump_report
         exit 0
+    fi
+    if offer_fix; then
+        printf '\n'
+        run_fix
+        exit $?
     fi
     exit "$EXIT_CODE"
 }

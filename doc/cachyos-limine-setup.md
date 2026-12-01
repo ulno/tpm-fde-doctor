@@ -24,6 +24,18 @@ This is the end-to-end recipe the doctor checks and recommends.
 The usual missing pieces are **Secure Boot** and the **TPM2 token itself**, not
 the command line.
 
+## Quick path
+
+```bash
+./tpm-fde-doctor.sh --fix
+```
+
+This performs the steps below: it installs missing tools, reads `sbctl status`,
+creates/enrolls/signs Secure Boot keys, tells you the exact BIOS action, then
+creates a recovery key, enrolls the TPM2 token, rebuilds the initramfs, and
+verifies. It stops only for BIOS actions and reboots; rerun it after each
+reboot. The manual steps below remain useful as reference.
+
 ## 0. Safety
 
 Keep the passphrase slot. Create a recovery key and store it offline. Back up

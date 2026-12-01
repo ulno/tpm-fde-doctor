@@ -37,8 +37,30 @@ If we move, keep a single-file `tpm-fde-doctor` entry point and avoid
 third-party dependencies. A thin Bash wrapper is acceptable only if it does not
 duplicate logic.
 
+## Fix mode
+
+- [ ] Run `--fix` end-to-end on a fresh laptop through the BIOS/reboot steps.
+- [x] Default run offers the automatic setup; `--check` is read-only and
+  `--fix` starts immediately.
+- [x] Offer `systemctl reboot --firmware-setup` at a BIOS step (always
+  confirmed; `--yes` never auto-reboots).
+- [x] Harness coverage for the `--fix --yes` happy path (recovery key, token
+  enrollment, rebuild, verify) and for the default offer / firmware reboot.
+- [ ] On `ulno-zbook`: run the default command → accept the offer → firmware
+  reboot into Setup Mode → rerun → enable Secure Boot → rerun → token
+  enrollment. Confirm the on-demand sudo prompts feel right and no manual
+  `sbctl`/`systemd-cryptenroll` invocation is required.
+- [ ] Consider automating safe mkinitcpio hook edits and dracut config writes
+  (with backups and confirmation) instead of only detecting them.
+- [ ] Add a `--fix --resume` concept if the multi-reboot flow needs clearer
+  state tracking.
+
 ## Testing and CI
 
+- [x] Offline coverage for on-demand elevation: no unnecessary sudo, reason +
+  exact command when a prompt is due, `-A` only with `--askpass`, and the
+  no-terminal degradation to `SKIP`.
+- [x] Verified a non-TTY SSH run warns/skips instead of hanging on a sudo prompt.
 - [ ] Run `doc/test-plan.md` on the fresh CachyOS laptop and feed the results
   back into the harness and docs.
 - [ ] Add a CI job that runs `shellcheck -x` and

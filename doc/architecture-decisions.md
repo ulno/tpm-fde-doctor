@@ -87,15 +87,27 @@ Tokens created before the update can stop unlocking. The warning is not a hard
 failure because the tool cannot know whether the token was already re-enrolled;
 `--test-unlock` resolves that.
 
-### ADR-008 — Sudo passthrough by default
+### ADR-008 — On-demand elevation (supersedes upfront passthrough)
 
-**Decision.** Run `sudo -v` once on the terminal, then `sudo -n`. Make
-`--askpass` opt-in and provide `--no-sudo`.
+**Decision.** Do not run `sudo -v` up front. Attempt each privileged operation
+unprivileged first; when root is required, print *why* (the reason) and the
+exact command, then run that single command via `sudo`. Reuse sudo's credential
+cache for later steps. Keep `--askpass` (uses `sudo -A`) and `--no-sudo`.
 
-**Why.** `sudo -A` without a working askpass helper was the main source of noisy
-failures on fresh installs and over SSH. Passthrough works with `ssh -t` and
-does not require ksshaskpass. Skipped privileged checks are reported as `SKIP`,
-not as fake failures.
+The pattern is copied from `nebula-manager`'s `lib/system.sh` (`is_root`,
+`elevate`, `elevate_why`).
+
+**Why.** The earlier passthrough model (`sudo -v` once, then `sudo -n`) still
+required the user to decide when to escalate and, worse, the diagnostic only
+printed *homework* commands. On-demand elevation lets the tool complete the
+diagnosis and `--fix` itself, asking for a password only at the moment a step
+needs it, with a visible reason. `sudo -A` without a working askpass helper was
+the main source of noisy failures on fresh installs, so askpass stays opt-in.
+Skipped privileged checks are reported as `SKIP`, not as fake failures.
+
+**Consequences.** A non-interactive run with no askpass and no cached sudo warns
+and records `SKIP` rather than hanging. `--no-sudo` never invokes sudo.
+`--fix` no longer needs to be launched with `sudo`; it elevates per phase.
 
 ### ADR-009 — Status and exit-code model
 
@@ -112,7 +124,7 @@ checks were skipped.
 systemd/mkinitcpio versions, LUKS/TPM/bootloader output, and config files.
 
 **Why.** The checks are destructive to reproduce on real disks. The harness runs
-anywhere, needs no root, and covers 96 assertions, including legacy systemd,
+anywhere, needs no root, and covers 106 assertions, including legacy systemd,
 dracut, crypttab, mkinitcpio ≥ 42, and the `lsblk` tree-character regression.
 
 ### ADR-011 — Hard rename to `tpm-fde-doctor`
@@ -142,7 +154,7 @@ review notes.
 triggers in `TODO.md` are met.
 
 **Why.** The tool is mostly orchestration of existing CLI tools; it is
-shellcheck-clean, has 96 offline assertions, and the zero-dependency property is
+shellcheck-clean, has 106 offline assertions, and the zero-dependency property is
 valuable for a rescue/diagnostic tool. Python 3.14 is available on the validated
 CachyOS systems, so migration remains feasible, but the rewrite cost and added
 runtime dependency are not justified yet. The triggers are documented in
@@ -159,6 +171,37 @@ exit code.
 (versions, generator, config sources, unprivileged-to-root retries) without
 polluting the report or `--dump` output. Keeping traces on stderr also lets
 users pipe the report safely.
+
+### ADR-015 — Action mode (`--fix`) with BIOS-only manual steps
+
+**Decision.** Add `--fix` to execute the setup phases the tool can perform:
+install missing packages, create/enroll/sign Secure Boot keys, create a recovery
+key, enroll the TPM2 token, rebuild the initramfs, and verify. Add `--dry-run`
+and `--yes`, and keep phase-level confirmations.
+
+**Why.** Printing command lists shifted the work back to the user and produced
+unhelpful ordering advice (for example, telling the user to install tools that
+were already present, or to run `sbctl` before the firmware was in Setup Mode).
+The tool can inspect the state, run the commands itself, and stop only for
+actions that genuinely require a human: BIOS changes and reboots. The default
+run still changes nothing until the user accepts the single offer (ADR-016);
+`--check` forces a pure report.
+
+### ADR-016 — Default offers the fix; `--check` is read-only; offer a firmware reboot
+
+**Decision.** The default run diagnoses, prints the report, and then makes **one**
+interactive offer to continue with the automated setup. Accepted → it runs the
+same phases as `--fix`. Declined, non-interactive, `--no-sudo`, `--dump`, or new
+`--check` → it stops after the report. After it identifies a BIOS action, it
+offers `systemctl reboot --firmware-setup` so the user does not have to reboot
+by hand.
+
+**Why.** Users wanted the tool to act, not to print homework, but also not to
+start changing the boot chain without consent. Making the offer the default,
+with `--check` as the explicit read-only mode and `--fix` as the explicit
+action mode, keeps both properties. The firmware-setup reboot is the one
+remaining manual step that can be automated safely; it is still gated by a
+confirmation (never auto-rebooted by `--yes`).
 
 ## Consequences
 

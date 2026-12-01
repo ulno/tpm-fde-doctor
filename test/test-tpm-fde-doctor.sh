@@ -45,6 +45,13 @@ write_fake() {
 # --- fake sudo: strips flags and executes the rest -------------------------
 write_fake "$FAKEBIN/sudo" <<'EOF'
 if [[ -n ${FAKE_SUDO_MARKER:-} ]]; then printf '%s\n' "$*" >> "$FAKE_SUDO_MARKER"; fi
+# Emulate a sudo that needs a password: non-interactive probes (-n) fail while
+# real actions still succeed. Lets the harness verify the on-demand explanation.
+if [[ ${FAKE_SUDO_NCACHE_FAIL:-0} -eq 1 ]]; then
+    case " $* " in
+        *" -n "*) exit 1 ;;
+    esac
+fi
 while [[ $# -gt 0 ]]; do
     case "$1" in
         -n|-A|-S|--non-interactive|--askpass) shift ;;
@@ -160,6 +167,21 @@ write_fake "$FAKEBIN/dracut" <<'EOF'
 exit 0
 EOF
 
+# Shadow host binaries: without these, `have limine-mkinitcpio` would find the
+# real one on /usr/bin and the fix-mode tests would rebuild the host initramfs.
+write_fake "$FAKEBIN/limine-mkinitcpio" <<'EOF'
+exit 0
+EOF
+write_fake "$FAKEBIN/limine-dracut" <<'EOF'
+exit 0
+EOF
+
+# --- fake systemctl (never reboot the test host) ---------------------------
+write_fake "$FAKEBIN/systemctl" <<'EOF'
+if [[ -n ${FAKE_SYSTEMCTL_MARKER:-} ]]; then printf '%s\n' "$*" >> "$FAKE_SYSTEMCTL_MARKER"; fi
+exit 0
+EOF
+
 # --- fake bootctl / mokutil ----------------------------------------------
 write_fake "$FAKEBIN/bootctl" <<'EOF'
 case "${FAKE_SB:-enabled}" in
@@ -253,7 +275,8 @@ reset_env() {
           FAKE_LIMINE_D FAKE_CRYPTTAB FAKE_CRYPTTAB_INITRAMFS FAKE_DRACUT_CONF \
           FAKE_DRACUT_CONF_D FAKE_UNLOCK_OK FAKE_SUDO_MARKER FAKE_UNDERLYING \
           FAKE_REQUIRE_ROOT FAKE_AS_ROOT FAKE_SYSTEMD_VER FAKE_MKINITCPIO_VER \
-          FAKE_PKGS TPM_FDE_TOKEN_PLUGIN
+          FAKE_PKGS TPM_FDE_TOKEN_PLUGIN TPM_FDE_SBCTL_DB_KEY FAKE_SUDO_NCACHE_FAIL \
+          SUDO_ASKPASS TPM_FDE_ASSUME_TTY RUN_STDIN FAKE_SYSTEMCTL_MARKER
 
     export FAKE_ROOT_SOURCE=/dev/mapper/root
     export FAKE_LUKS_VER=2
@@ -267,6 +290,8 @@ reset_env() {
     export FAKE_MKINITCPIO_VER='mkinitcpio 42.2-1'
     export FAKE_PKGS='mkinitcpio systemd cryptsetup sbctl tpm2-tss limine limine-mkinitcpio-hook'
     export TPM_FDE_TOKEN_PLUGIN="$TMPROOT/token-plugin.so"
+    export TPM_FDE_SBCTL_DB_KEY="$TMPROOT/no-sbctl-db.key"
+    rm -f "$TMPROOT/no-sbctl-db.key"
     # Mirrors the working CachyOS machine: rd.luks.name=, no explicit tpm2 option.
     export FAKE_CMDLINE='rd.luks.name=11111111-2222-3333-4444-555555555555=root root=/dev/mapper/root rw'
     export FAKE_LIMINE=''
@@ -285,7 +310,15 @@ reset_env() {
 RUN_OUT=""; RUN_RC=0
 run() {
     local path=$1; shift
-    RUN_OUT=$(PATH="$path" "$BASH_BIN" "$SCRIPT" "$@" 2>&1)
+    local -a guard=()
+    local have_timeout stdin_src
+    stdin_src=${RUN_STDIN:-/dev/null}
+    have_timeout=$(command -v timeout 2>/dev/null || true)
+    [[ -n $have_timeout ]] && guard=("$have_timeout" 60)
+    # stdin defaults to /dev/null so the suite is deterministic and no real sudo
+    # prompt can appear; a test may set RUN_STDIN to feed answers to prompts.
+    # TPM_FDE_ASSUME_TTY makes prompts believe a terminal is present.
+    RUN_OUT=$(PATH="$path" "${guard[@]}" "$BASH_BIN" "$SCRIPT" "$@" 2>&1 <"$stdin_src")
     RUN_RC=$?
     if [[ $VERBOSE -eq 1 ]]; then
         printf '\n--- run (exit %d): %s ---\n%s\n' "$RUN_RC" "$*" "$RUN_OUT"
@@ -364,7 +397,7 @@ assert_contains "[info]" "-v enables verbose"
 
 reset_env; run "$SB_PATH" -V
 assert_rc 0 "-V exits 0"
-assert_contains "tpm-fde-doctor.sh 2.2" "-V prints the version"
+assert_contains "tpm-fde-doctor.sh 2.3" "-V prints the version"
 
 # ==========================================================================
 begin_test "healthy modern CachyOS (auto token, no explicit option)"
@@ -376,7 +409,7 @@ assert_contains "/dev/nvme0n1p2" "resolves underlying LUKS partition"
 assert_contains "auto via LUKS2 token plugins (systemd 262)" "explains auto token activation"
 assert_contains "systemd + sd-encrypt" "checks mkinitcpio hooks"
 assert_contains "TPM token plugin" "checks the token plugin"
-assert_contains "PCRs 0-7/9/12-14 changed" "warns about mkinitcpio >= 42"
+assert_contains "if auto-unlock broke" "warns about mkinitcpio >= 42"
 assert_not_contains "auto token activation unavailable" "does not warn about activation on a modern system"
 
 # ==========================================================================
@@ -414,7 +447,7 @@ run "$SB_PATH"
 assert_rc 1 "missing token exits 1"
 assert_contains "no TPM2 keyslot" "reports missing token"
 assert_contains "enrolling a token is the missing step" "does not double-fail the option check"
-assert_contains "systemd-cryptenroll --tpm2-device=auto --tpm2-pcrs=7" "suggests enrollment"
+assert_contains "Let this tool create it" "suggests enrollment via --fix"
 assert_contains "/dev/nvme0n1p2" "includes the device"
 
 # ==========================================================================
@@ -428,7 +461,7 @@ assert_contains "Enable TPM 2.0" "suggests enabling TPM"
 begin_test "Secure Boot disabled"
 reset_env; export FAKE_SB=disabled; run "$SB_PATH"
 assert_rc 1 "disabled Secure Boot exits 1"
-assert_contains "sbctl enroll-keys" "suggests enrolling sbctl keys"
+assert_contains "Let this tool do the setup" "suggests Secure Boot setup via --fix"
 
 # ==========================================================================
 begin_test "Secure Boot in setup mode"
@@ -463,7 +496,7 @@ assert_rc 0 "unresolved mapper is a skip, not a failure"
 assert_contains "SKIP" "reports a skipped check"
 assert_contains "could not resolve the backing partition" "explains the skip"
 assert_not_contains "luksConvert" "does not suggest conversion when the header is unreadable"
-assert_contains "Some checks were skipped" "recommends re-running with sudo"
+assert_contains "Some checks need root" "explains that root-only checks were skipped"
 
 # ==========================================================================
 begin_test "--device override"
@@ -562,7 +595,7 @@ assert_rc 0 "no-sudo exits 0 (fake commands work unprivileged)"
 assert_file_absent "$FAKE_SUDO_MARKER" "no-sudo never calls sudo"
 
 # ==========================================================================
-begin_test "privileged command falls back to sudo (passthrough)"
+begin_test "privileged command elevates on demand"
 reset_env
 export FAKE_REQUIRE_ROOT=1
 export FAKE_SUDO_MARKER="$TMPROOT/sudo-path"
@@ -572,10 +605,145 @@ assert_rc 0 "privilege fallback exits 0"
 assert_contains "LUKS2 container" "LUKS header read via sudo"
 assert_file_contains "$FAKE_SUDO_MARKER" "cryptsetup" "sudo was used for cryptsetup"
 if grep -q -- '-A' "$FAKE_SUDO_MARKER" 2>/dev/null; then
-    fail "sudo passthrough does not use -A" "found -A in sudo invocation"
+    fail "on-demand sudo does not use -A by default" "found -A in sudo invocation"
 else
-    pass "sudo passthrough does not use -A"
+    pass "on-demand sudo does not use -A by default"
 fi
+
+# ==========================================================================
+begin_test "no unnecessary sudo when everything works unprivileged"
+reset_env
+export FAKE_SUDO_MARKER="$TMPROOT/sudo-none"
+rm -f "$FAKE_SUDO_MARKER"
+run "$SB_PATH"
+assert_rc 0 "normal scan exits 0"
+assert_file_absent "$FAKE_SUDO_MARKER" "normal scan does not call sudo"
+
+# ==========================================================================
+begin_test "explains why sudo is needed when a prompt is required"
+reset_env
+export FAKE_REQUIRE_ROOT=1
+export FAKE_SUDO_NCACHE_FAIL=1
+export TPM_FDE_ASSUME_TTY=1
+export FAKE_SUDO_MARKER="$TMPROOT/sudo-why"
+rm -f "$FAKE_SUDO_MARKER"
+run "$SB_PATH"
+assert_rc 0 "scan completes after on-demand elevation"
+assert_contains "Administrator privileges required" "states why root is needed"
+assert_contains "read the LUKS header" "reason names the LUKS header"
+assert_contains "command: sudo cryptsetup luksDump" "shows the exact command"
+assert_contains "LUKS2 container" "LUKS header was read as root"
+
+# ==========================================================================
+begin_test "no terminal and no askpass degrades to SKIP"
+reset_env
+export FAKE_REQUIRE_ROOT=1
+export FAKE_SUDO_NCACHE_FAIL=1
+run "$SB_PATH"
+assert_rc 0 "scan finishes without trying to prompt"
+assert_contains "SKIP" "root-only check is skipped"
+assert_not_contains "Administrator privileges required" "no prompt is attempted"
+
+# ==========================================================================
+begin_test "--askpass uses sudo -A for the actual action"
+reset_env
+export FAKE_REQUIRE_ROOT=1
+export SUDO_ASKPASS=/bin/false
+export FAKE_SUDO_MARKER="$TMPROOT/sudo-askpass"
+rm -f "$FAKE_SUDO_MARKER"
+run "$SB_PATH" --askpass
+assert_rc 0 "askpass scan exits 0"
+assert_file_contains "$FAKE_SUDO_MARKER" "-A cryptsetup" "askpass uses sudo -A"
+
+# ==========================================================================
+begin_test "--no-sudo refuses elevation instead of prompting"
+reset_env
+export FAKE_REQUIRE_ROOT=1
+run "$SB_PATH" --no-sudo
+assert_rc 0 "no-sudo scan stays green with skips"
+assert_contains "SKIP" "privileged check is skipped, not failed"
+assert_not_contains "Administrator privileges required" "no sudo prompt is attempted"
+
+# ==========================================================================
+begin_test "fix mode dry-run"
+reset_env; run "$SB_PATH" --fix --dry-run --no-sudo
+assert_rc 0 "fix dry-run exits 0"
+assert_contains "Dry-run plan (no commands will run)" "prints the plan"
+assert_contains "systemd-cryptenroll --tpm2-device=auto --tpm2-pcrs=7" "shows TPM enrollment"
+assert_contains "reboot to test auto-unlock" "mentions the reboot"
+
+# ==========================================================================
+begin_test "fix mode requires root"
+reset_env; run "$SB_PATH" --fix --no-sudo
+assert_rc 1 "fix without root exits 1"
+assert_contains "fix mode needs root" "explains the root requirement"
+
+# ==========================================================================
+begin_test "fix mode stops at the BIOS step after enrolling keys"
+reset_env; export FAKE_SB=setup; run "$SB_PATH" --fix --yes
+assert_rc 1 "fix stops for the BIOS action"
+assert_contains "BIOS action required: enable Secure Boot" "tells the user the BIOS step"
+assert_contains "Creating sbctl keys" "announces key creation"
+assert_contains "Enrolling Secure Boot keys" "announces key enrollment"
+
+# ==========================================================================
+begin_test "fix mode performs the TPM steps when Secure Boot is ready"
+reset_env
+export FAKE_SB=enabled
+export FAKE_TOKEN=no
+export FAKE_REQUIRE_ROOT=1
+export TPM_FDE_ASSUME_TTY=1
+export FAKE_SUDO_MARKER="$TMPROOT/sudo-fix-happy"
+rm -f "$FAKE_SUDO_MARKER"
+run "$SB_PATH" --fix --yes
+assert_rc 0 "fix happy path exits 0"
+assert_contains "Creating recovery key" "creates a recovery key"
+assert_contains "Enrolling TPM2 token" "enrolls the TPM2 token"
+assert_contains "Rebuilding initramfs" "rebuilds the initramfs"
+assert_contains "TPM unlock test succeeded" "verifies the token"
+assert_contains "reboot to test auto-unlock" "asks for a reboot"
+assert_file_contains "$FAKE_SUDO_MARKER" "--recovery-key" "recovery key runs as root"
+assert_file_contains "$FAKE_SUDO_MARKER" "--tpm2-pcrs=7" "token enrollment uses PCR 7"
+assert_not_contains "--wipe-slot=all" "never wipes all slots"
+
+# ==========================================================================
+begin_test "--check reports and never offers the fix"
+reset_env
+export FAKE_SB=disabled
+export TPM_FDE_ASSUME_TTY=1
+run "$SB_PATH" --check
+assert_rc 1 "check exits 1 on problems"
+assert_contains "Suggested next steps" "prints next steps"
+assert_not_contains "Start the automatic setup now?" "never offers to fix"
+
+# ==========================================================================
+begin_test "default run offers the fix and a firmware reboot"
+reset_env
+export FAKE_SB=disabled
+export FAKE_PKGS='mkinitcpio systemd cryptsetup sbctl limine limine-mkinitcpio-hook'
+export TPM_FDE_ASSUME_TTY=1
+export FAKE_SYSTEMCTL_MARKER="$TMPROOT/systemctl"
+rm -f "$FAKE_SYSTEMCTL_MARKER"
+printf 'y\ny\ny\n' > "$TMPROOT/answers"
+export RUN_STDIN="$TMPROOT/answers"
+run "$SB_PATH"
+assert_rc 1 "accepted offer stops at the BIOS step"
+assert_contains "Setup can be automated." "offers the automatic setup"
+assert_contains "Start the automatic setup now?" "asks before applying fixes"
+assert_contains "Fix mode: I will perform" "starts the fix"
+assert_contains "Reboot into firmware setup now?" "offers to boot into the firmware"
+assert_file_contains "$FAKE_SYSTEMCTL_MARKER" "reboot --firmware-setup" "reboots into firmware when accepted"
+
+# ==========================================================================
+begin_test "default run does not fix when the offer is declined"
+reset_env
+export FAKE_SB=disabled
+export TPM_FDE_ASSUME_TTY=1
+printf 'n\n' > "$TMPROOT/answers-no"
+export RUN_STDIN="$TMPROOT/answers-no"
+run "$SB_PATH"
+assert_rc 1 "declined offer keeps the diagnostic exit code"
+assert_not_contains "Fix mode: I will perform" "does not start the fix"
 
 # ==========================================================================
 printf '\n----------------------------------------\n'

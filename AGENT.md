@@ -24,27 +24,51 @@
   `systemd-cryptsetup attach ... tpm2-device=auto`.
 
 **Sudo**
-- Default is passthrough: `sudo -v` once on the terminal, then `sudo -n`.
-- `--askpass` opts into `sudo -A` (askpass helper) for GUI/non-TTY use.
+- Elevation is **on demand** (same pattern as `nebula-manager/lib/system.sh`):
+  never run `sudo -v` up front. Try unprivileged first; when root is needed,
+  `elevate` prints the reason and exact command, then runs that one command via
+  `sudo`. Helpers: `is_root`, `can_escalate`, `elevate`, `elevate_why`,
+  `probe_root` (retry-as-root read probe), `run_first` (unprivileged only).
+- `--askpass` uses `sudo -A` (askpass helper) for GUI/non-TTY use.
 - `--no-sudo` runs unprivileged checks; privileged checks report `SKIP` and the
-  summary recommends re-running with sudo.
-- Non-TTY + no passwordless sudo warns and continues instead of failing hard.
+  summary explains that root-only checks were skipped.
+- No terminal + no askpass + no cached sudo: warn and `SKIP` instead of hanging.
+
+**Fix mode**
+- `--fix` is the opt-in action mode (also offered by the default run): installs
+  missing tools, reads `sbctl status`, creates/enrolls/signs Secure Boot keys,
+  creates a recovery key, enrolls the TPM2 token, rebuilds the initramfs, and
+  verifies.
+- It stops only for BIOS actions and reboots; everything else is executed by
+  the tool with phase-level announcements and confirmations. At a BIOS step it
+  offers a firmware-setup reboot.
+- `--dry-run` prints the plan; `--yes` skips confirmations. It never runs
+  `--wipe-slot=all`.
 
 **Usage**
 ```bash
 ./tpm-fde-doctor.sh --help
 ./tpm-fde-doctor.sh --steps
-./tpm-fde-doctor.sh
+./tpm-fde-doctor.sh              # diagnose, then offer the automated setup
+./tpm-fde-doctor.sh --check      # read-only report, never offers
 ./tpm-fde-doctor.sh --dump
 ./tpm-fde-doctor.sh --test-unlock
 ./tpm-fde-doctor.sh --verbose
 ./tpm-fde-doctor.sh --debug
+./tpm-fde-doctor.sh --fix        # raises sudo on demand
+./tpm-fde-doctor.sh --fix --dry-run
+sudo ./tpm-fde-doctor.sh --fix    # still works (already root)
 ```
 
 **Interaction model**
-- Stateless and non-destructive: it never enrolls, converts, edits, or wipes.
-- Deterministic output; exit code 0 = no failed checks, 1 = failed checks,
-  2 = usage error.
+- Read-only until consent: the default run diagnoses, then makes one interactive
+  offer to apply the steps. `--check` suppresses the offer; `--fix` starts
+  immediately; non-interactive/`--no-sudo`/`--dump` never offer.
+- At a BIOS step it offers `systemctl reboot --firmware-setup`; `--yes` never
+  auto-reboots.
+- `--fix` announces and confirms each phase and stops for BIOS actions/reboots.
+- Deterministic output; exit code 0 = no failed checks, 1 = failed checks or an
+  incomplete fix phase, 2 = usage error.
 
 **Limitations**
 - Targets LUKS2 + mkinitcpio/dracut + Limine/UKI; GRUB and booster are out of
@@ -54,8 +78,9 @@
 - `systemd-cryptenroll` only accepts device paths, not UUIDs.
 
 **Testing**
-- `./test/test-tpm-fde-doctor.sh` runs an offline, fake-environment suite (96
-  assertions), including a regression test for `lsblk` tree characters.
+- `./test/test-tpm-fde-doctor.sh` runs an offline, fake-environment suite (141
+  assertions), including a regression test for `lsblk` tree characters and the
+  on-demand sudo paths.
 - Validated on two CachyOS laptops (a working reference and a fresh install)
   on 2026-12-01.
 

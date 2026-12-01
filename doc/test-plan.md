@@ -1,11 +1,11 @@
 # Target-laptop test plan
 
-Purpose: run `tpm-fde-doctor` on a fresh CachyOS + Limine laptop, collect the
-output, and use it to improve the tool.
+Purpose: run `tpm-fde-doctor` on a fresh CachyOS + Limine laptop, let it perform
+the setup steps, and collect the output to improve the tool.
 
-Safety: the doctor is read-only. `--test-unlock` creates a temporary mapping and
-removes it. Do **not** run any `systemd-cryptenroll --wipe-slot` command as part
-of this plan. Keep the passphrase slot.
+Safety: `--fix` is interactive and asks before destructive phases. It never runs
+`--wipe-slot=all`. The only manual steps are BIOS actions and reboots. You do
+not need to prefix it with `sudo`: it raises sudo on demand and explains why.
 
 ## 0. Prepare
 
@@ -21,31 +21,68 @@ mkinitcpio --version
 
 Share those four lines.
 
-## 1. Unprivileged diagnostics (safe, no sudo)
+## 1. Let the tool run (recommended)
+
+```bash
+./tpm-fde-doctor.sh
+```
+
+The default run diagnoses and then offers to apply the steps; answer `y`. (You can
+also start it directly with `./tpm-fde-doctor.sh --fix`, or use `--check` for a
+report only.) It asks for sudo itself, only when a step needs it (installing
+packages, reading the LUKS header, enrolling keys/token, rebuilding).
+`sudo ./tpm-fde-doctor.sh --fix` still works if you prefer to authenticate up
+front.
+
+It will:
+
+- install `sbctl`/`sbsigntools`/`tpm2-tss` only if missing;
+- read `sbctl status` and tell you the exact BIOS action:
+  - enter Setup Mode / clear Secure Boot keys, or
+  - enable Secure Boot with the enrolled keys;
+- run `sbctl create-keys` (if needed), `sbctl enroll-keys -m`, and
+  `sbctl sign-all`;
+- create a recovery key if none exists (store it offline);
+- enroll the TPM2 token with PCR 7;
+- rebuild the initramfs;
+- verify with `systemd-cryptsetup attach/detach`.
+
+Follow the BIOS prompt; the tool will offer to reboot straight into the firmware
+setup (`systemctl reboot --firmware-setup`). After the BIOS change, run the same
+command again. The tool continues from the new state. Share the full output of
+each run.
+
+To preview without executing:
+
+```bash
+./tpm-fde-doctor.sh --fix --dry-run
+```
+
+## 2. After the final reboot
+
+After the final reboot:
+
+```bash
+./tpm-fde-doctor.sh --verbose
+./tpm-fde-doctor.sh --test-unlock --verbose
+```
+
+Share both. This is the most useful comparison: before vs after.
+
+## 3. Unprivileged diagnostics (safe, no sudo)
 
 ```bash
 ./tpm-fde-doctor.sh --verbose --no-sudo
 ./tpm-fde-doctor.sh --debug --no-sudo
 ```
 
-Share both outputs. `--verbose` shows versions, generator, config sources, and
-decision flags; `--debug` adds command traces. They go to stderr and do not
-change the report.
+Share both. `--verbose` shows versions, generator, config sources, and decision
+flags; `--debug` adds command traces.
 
-## 2. Privileged report (safe)
-
-Run locally or over `ssh -t` so sudo can prompt:
+## 4. Full dump
 
 ```bash
-sudo ./tpm-fde-doctor.sh --verbose
-```
-
-Share the report and the `[info]` lines.
-
-## 3. Full dump
-
-```bash
-sudo ./tpm-fde-doctor.sh --dump > /tmp/tpm-fde-dump.txt
+./tpm-fde-doctor.sh --dump > /tmp/tpm-fde-dump.txt
 ```
 
 Share the block between:
@@ -58,10 +95,9 @@ Share the block between:
 
 The dump contains your LUKS UUID, device names, and hostname. `--debug` also
 prints raw `sbctl status` output, including the Owner GUID. Redact UUIDs, the
-Owner GUID, and hostnames if you plan to share publicly; they are not
-cryptographic secrets but they are identifying.
+Owner GUID, and hostnames if you plan to share publicly.
 
-## 4. Targeted checks (only if a check fails)
+## 5. Targeted checks (only if something fails)
 
 Use the device shown by the doctor instead of `/dev/nvme0n1p2`:
 
@@ -78,15 +114,6 @@ cat /etc/crypttab /etc/crypttab.initramfs
 ```
 
 Share only the part related to the failing check.
-
-## 5. After enabling Secure Boot and enrolling the token
-
-```bash
-sudo ./tpm-fde-doctor.sh --verbose
-sudo ./tpm-fde-doctor.sh --test-unlock --verbose
-```
-
-Share both. This is the most useful comparison: before vs after.
 
 ## 6. Harness (optional)
 
@@ -110,7 +137,7 @@ Before Secure Boot is enabled:
 - `mkinitcpio >= 42`: `WARN` until the token is re-enrolled
 - `TPM unlock option`: automatic token activation `OK` on systemd ≥ 255
 
-After Secure Boot + enrollment + rebuild + reboot:
+After `--fix`, Secure Boot, enrollment, rebuild, and reboot:
 
 - All required checks `OK`
 - `--test-unlock` succeeds
@@ -125,13 +152,16 @@ After Secure Boot + enrollment + rebuild + reboot:
 - systemd:
 - mkinitcpio:
 
-### Unprivileged verbose
+### Fix run 1 (before BIOS action)
 <output>
 
-### Unprivileged debug
+### Fix run 2 (after BIOS action)
 <output>
 
-### Privileged verbose
+### Final privileged verbose + test-unlock
+<output>
+
+### Unprivileged verbose + debug
 <output>
 
 ### Dump (redacted if needed)
@@ -139,7 +169,4 @@ After Secure Boot + enrollment + rebuild + reboot:
 
 ### Failure artifacts (if any)
 <output>
-
-### After Secure Boot + enrollment
-<verbose + test-unlock output>
 ```

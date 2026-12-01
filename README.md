@@ -167,8 +167,10 @@ when a prompt is due, `-A` only with `--askpass`), bootloader signing and
 also simulates `lsblk` tree characters unless `-r` is used, which catches a
 real device-resolution bug.
 
-Validated on two CachyOS laptops (a working reference and a fresh install) on
-2026-12-01.
+Validated on two CachyOS laptops on 2026-12-01: a working reference, and a
+fresh install taken end-to-end through the BIOS steps. The fresh install now
+boots straight to the user login with **no FDE passphrase prompt** (TPM2 token
+on PCR 7, Secure Boot enabled).
 
 ## Remote diagnosis
 

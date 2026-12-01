@@ -97,8 +97,9 @@ sudo ./tpm-fde-doctor.sh --fix    # still works (already root)
 - `./test/test-tpm-fde-doctor.sh` runs an offline, fake-environment suite (174
   assertions), including a regression test for `lsblk` tree characters and the
   on-demand sudo paths.
-- Validated on two CachyOS laptops (a working reference and a fresh install)
-  on 2026-12-01.
+- Validated on two CachyOS laptops on 2026-12-01: a working reference, and a
+  fresh install taken end-to-end through the BIOS steps. The fresh install now
+  boots to the user login with no FDE passphrase prompt.
 
 **Documentation**
 - `doc/design.md`, `doc/architecture-decisions.md`, `doc/usage.md`,

@@ -39,17 +39,18 @@ duplicate logic.
 
 ## Fix mode
 
-- [ ] Run `--fix` end-to-end on a fresh laptop through the BIOS/reboot steps.
+- [x] Run `--fix` end-to-end on a fresh laptop through the BIOS/reboot steps
+  (2026-12-01).
 - [x] Default run offers the automatic setup; `--check` is read-only and
   `--fix` starts immediately.
 - [x] Offer `systemctl reboot --firmware-setup` at a BIOS step (always
   confirmed; `--yes` never auto-reboots).
 - [x] Harness coverage for the `--fix --yes` happy path (recovery key, token
   enrollment, rebuild, verify) and for the default offer / firmware reboot.
-- [ ] On `ulno-zbook`: run the default command → accept the offer → firmware
-  reboot into Setup Mode → rerun → enable Secure Boot → rerun → token
-  enrollment. Confirm the on-demand sudo prompts feel right and no manual
-  `sbctl`/`systemd-cryptenroll` invocation is required.
+- [x] Fresh-install laptop: default → offer → firmware reboot into Setup Mode →
+  enable Secure Boot → token enrollment. Confirmed the on-demand sudo prompts
+  feel right and no manual `sbctl`/`systemd-cryptenroll` call was needed; the
+  laptop now boots to the user login with no FDE passphrase prompt (2026-12-01).
 - [ ] Consider automating safe mkinitcpio hook edits and dracut config writes
   (with backups and confirmation) instead of only detecting them.
 - [x] Handle immutable efivars automatically: detect `File is immutable` from

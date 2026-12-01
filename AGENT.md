@@ -20,8 +20,9 @@
   plugin) setups.
 - Warns when mkinitcpio >= 42 changed PCR measurements (Arch news 2026-09-22)
   and the token may need re-enrollment.
-- Optional `--test-unlock` verifies the token now via
-  `systemd-cryptsetup attach ... tpm2-device=auto`.
+- Optional `--test-unlock` verifies the token now with
+  `cryptsetup open --test-passphrase --token-only` (never prompts for a
+  passphrase; safe on a live root).
 
 **Sudo**
 - Elevation is **on demand** (same pattern as `nebula-manager/lib/system.sh`):
@@ -40,8 +41,10 @@
   optionally creates a recovery key, enrolls the TPM2 token, rebuilds the
   initramfs, and verifies.
 - It stops only for BIOS actions and reboots; everything else is executed by
-  the tool with phase-level announcements and confirmations. At a BIOS step it
-  offers a firmware-setup reboot.
+  the tool with phase-level announcements. Sensitive steps (package install,
+  key enrollment, optional recovery key, token enrollment) still ask; the
+  safe initramfs rebuild does not ask again. At a BIOS step it offers a
+  firmware-setup reboot.
 - `--dry-run` prints the plan; `--yes` skips confirmations. It never runs
   `--wipe-slot=all`.
 
@@ -87,7 +90,7 @@ sudo ./tpm-fde-doctor.sh --fix    # still works (already root)
 - `systemd-cryptenroll` only accepts device paths, not UUIDs.
 
 **Testing**
-- `./test/test-tpm-fde-doctor.sh` runs an offline, fake-environment suite (172
+- `./test/test-tpm-fde-doctor.sh` runs an offline, fake-environment suite (174
   assertions), including a regression test for `lsblk` tree characters and the
   on-demand sudo paths.
 - Validated on two CachyOS laptops (a working reference and a fresh install)

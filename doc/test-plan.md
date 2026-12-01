@@ -45,7 +45,9 @@ It will:
 - create a recovery key if none exists (store it offline);
 - enroll the TPM2 token with PCR 7;
 - rebuild the initramfs;
-- verify with `systemd-cryptsetup attach/detach`.
+- verify the token without a passphrase prompt:
+  `sudo cryptsetup open --test-passphrase --token-only /dev/<luks-partition>`
+  (or run `./tpm-fde-doctor.sh --test-unlock`).
 
 Follow the BIOS prompt; the tool will offer to reboot straight into the firmware
 setup (`systemctl reboot --firmware-setup`). After the BIOS change, run the same

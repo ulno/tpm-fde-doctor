@@ -24,7 +24,7 @@
 set -uo pipefail
 
 PROG=${0##*/}
-VERSION=2.8
+VERSION=2.9
 
 DEVICE=""
 NO_SUDO=0
@@ -141,8 +141,8 @@ Options:
                         remains the fallback if the TPM ever fails to unseal.
       --askpass         Use "sudo -A" with an askpass helper instead of a
                         terminal prompt (for GUI / non-TTY contexts only).
-      --test-unlock     Try the enrolled TPM2 token now by attaching a
-                        throw-away mapping (safe, opt-in).
+      --test-unlock     Try the enrolled TPM2 token now with a token-only
+                        check (no passphrase prompt; safe on a live root).
       --fix             Perform the missing setup steps: install tools, enroll
                         Secure Boot keys, enroll the TPM2 token, rebuild, verify.
                         Stops only for BIOS actions and reboots.
@@ -237,7 +237,7 @@ Quick path (recommended)
      file is configured, systemd-cryptsetup auto-tries the LUKS2 token plugins.
 
 7. Verify BEFORE relying on it
-       sudo systemd-cryptsetup attach tpm-test /dev/<luks-partition> none tpm2-device=auto
+       sudo cryptsetup open --test-passphrase --token-only /dev/<luks-partition>
        sudo systemd-cryptsetup detach tpm-test
    - or: ./tpm-fde-doctor.sh --test-unlock
 
@@ -962,20 +962,20 @@ check_test_unlock() {
         record SKIP "TPM unlock test" "no LUKS device to test"
         return
     fi
-    if ! have systemd-cryptsetup; then
-        record WARN "TPM unlock test" "systemd-cryptsetup is not installed"
+    if ! have cryptsetup; then
+        record WARN "TPM unlock test" "cryptsetup is not installed"
+        return
+    fi
+    if ! can_escalate; then
+        record SKIP "TPM unlock test" "needs root; run without --no-sudo"
         return
     fi
 
-    info "testing TPM unlock on $LUKS_DEV"
-    local name="tpm-fde-test-$$"
-    if probe_root "test the TPM2 token on $LUKS_DEV" systemd-cryptsetup attach "$name" "$LUKS_DEV" none tpm2-device=auto \
-            </dev/null >/dev/null; then
-        probe_root "detach the test mapping" systemd-cryptsetup detach "$name" </dev/null >/dev/null 2>&1 || true
-        record OK "TPM unlock test" "the TPM2 token unlocked $LUKS_DEV"
+    info "testing TPM unlock (token-only) on $LUKS_DEV"
+    if token_only_test; then
+        record OK "TPM unlock test" "the TPM2 token unlocked $LUKS_DEV (no passphrase prompt)"
     else
-        probe_root "detach the test mapping" systemd-cryptsetup detach "$name" </dev/null >/dev/null 2>&1 || true
-        record FAIL "TPM unlock test" "the token could not unlock (PCR/Secure Boot state changed?)"
+        record FAIL "TPM unlock test" "the token could not unlock $LUKS_DEV${TOKEN_TEST_DETAIL:+: $TOKEN_TEST_DETAIL}"
     fi
 }
 
@@ -1318,23 +1318,33 @@ fix_rebuild() {
 
     announce "I will rebuild the initramfs with: ${cmd[*]}"
     printf '    why: %s.\n' "$why"
-    confirm_phase "Rebuild the initramfs now?" || return 1
     run_cmd "$desc" "$why" "${cmd[@]}"
+}
+
+# Test that the enrolled token unlocks the volume without asking for a
+# passphrase. cryptsetup --token-only never falls back to a prompt, so this is
+# safe inside the tool (unlike systemd-cryptsetup attach, which prompts).
+TOKEN_TEST_DETAIL=""
+token_only_test() {
+    local out rc
+    out=$(ELEVATE_REASON="test the TPM2 token on $LUKS_DEV" \
+        elevate cryptsetup open --test-passphrase --token-only "$LUKS_DEV" 2>&1); rc=$?
+    debug "token-only test rc=$rc: $out"
+    TOKEN_TEST_DETAIL=$(printf '%s\n' "$out" | grep -v '^[[:space:]]*$' | tail -n1)
+    return $rc
 }
 
 fix_verify() {
     [[ -n $LUKS_DEV ]] || return 0
-    announce "I will test the token with a temporary mapping."
-    printf '    why: prove the token unlocks before you reboot.\n'
-    local name="tpm-fde-test-$$"
-    if ELEVATE_QUIET=1 ELEVATE_REASON="test the TPM2 token" elevate systemd-cryptsetup attach "$name" "$LUKS_DEV" none tpm2-device=auto \
-            </dev/null >/dev/null 2>&1; then
-        ELEVATE_QUIET=1 ELEVATE_REASON="detach the test mapping" elevate systemd-cryptsetup detach "$name" </dev/null >/dev/null 2>&1 || true
+    announce "I will test the token without any passphrase prompt."
+    printf '    why: prove the TPM2 token unlocks before you reboot.\n'
+    if token_only_test; then
         announce "TPM unlock test succeeded."
     else
-        ELEVATE_QUIET=1 ELEVATE_REASON="detach the test mapping" elevate systemd-cryptsetup detach "$name" </dev/null >/dev/null 2>&1 || true
-        printf '%s[warn]%s token did not unlock; the passphrase still works. Re-run with --debug.\n' \
+        printf '%s[warn]%s the token did not unlock; the passphrase still works.\n' \
             "$C_YELLOW" "$C_RESET" >&2
+        [[ -n $TOKEN_TEST_DETAIL ]] && printf '    %s\n' "$TOKEN_TEST_DETAIL" >&2
+        printf '    Re-run with --debug, or check: journalctl -b -g tpm\n' >&2
     fi
 }
 
@@ -1425,7 +1435,7 @@ fix_print_plan() {
         - optionally create a recovery key if none exists
         - systemd-cryptenroll --tpm2-device=auto --tpm2-pcrs=7 $dev
         - rebuild the initramfs
-        - verify with systemd-cryptsetup attach/detach
+        - verify with cryptsetup --test-passphrase --token-only
     - reboot to test auto-unlock
 EOF
 }

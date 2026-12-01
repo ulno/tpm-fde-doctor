@@ -98,8 +98,10 @@ clean. They do not change the exit code.
 ## Fix mode
 
 `./tpm-fde-doctor.sh --fix` is the actionable mode (it raises sudo on demand);
-it is also what the default run offers. It announces each phase, explains why it
-is needed, and asks before doing anything destructive:
+it is also what the default run offers. It announces each phase and explains why
+it is needed; sensitive steps (package install, key enrollment, the optional
+recovery key, token enrollment) ask first, while the safe initramfs rebuild runs
+directly:
 
 1. Install `sbctl`, `sbsigntools`, and `tpm2-tss` **only if missing**.
 2. Read `sbctl status` and determine whether the firmware is in Setup Mode, has
@@ -119,8 +121,8 @@ is needed, and asks before doing anything destructive:
 6. If Secure Boot is enabled: optionally create a recovery key if none exists
    (printed once; store it offline; skip with `--no-recovery-key` or answer no —
    the passphrase still unlocks if the TPM fails), enroll the TPM2 token with
-   PCR 7, rebuild the initramfs, and verify with `systemd-cryptsetup
-   attach/detach`.
+   PCR 7, rebuild the initramfs, and verify with
+   `cryptsetup open --test-passphrase --token-only` (no passphrase prompt).
 7. Print the reboot hint.
 
 The token is enrolled **only after Secure Boot is on**: PCR 7 seals the current
@@ -164,13 +166,17 @@ configuration, and relevant packages.
 This runs:
 
 ```bash
-systemd-cryptsetup attach tpm-test <device> none tpm2-device=auto
-systemd-cryptsetup detach tpm-test
+cryptsetup open --test-passphrase --token-only <device>
 ```
 
-It is safe and transient, but it creates a temporary mapping. Use it **before**
-rebooting to prove the token works. If it fails, the passphrase fallback still
-works.
+`--token-only` never falls back to a passphrase prompt, so it is safe inside the
+tool and on a live root: it only asks the token plugin to unlock the volume and
+reports whether it would succeed. Use it **before** rebooting. If it fails, the
+passphrase fallback still works; check `journalctl -b -g tpm` for the reason.
+
+`systemd-cryptsetup attach ...` is the ArchWiki test, but it must run while the
+volume is **closed**; on the live root it can fall back to a passphrase prompt
+and hang, which is why the tool does not use it.
 
 ## Exit codes
 
@@ -187,7 +193,7 @@ works.
 ./test/test-tpm-fde-doctor.sh -v    # verbose
 ```
 
-The harness is offline and never touches the real system. It covers 172
+The harness is offline and never touches the real system. It covers 174
 assertions, including modern auto-token behavior, legacy systemd, dracut,
 crypttab, mkinitcpio ≥ 42, Secure Boot fallback, `--verbose`, `--debug`,
 `--test-unlock`, `--dump`, `--no-sudo`, `--no-recovery-key`, on-demand elevation,

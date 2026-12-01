@@ -153,13 +153,14 @@ automatically when no key file is configured.
 ## 7. Verify before rebooting
 
 ```bash
-sudo systemd-cryptsetup attach tpm-test /dev/nvme0n1p2 none tpm2-device=auto
-sudo systemd-cryptsetup detach tpm-test
+sudo cryptsetup open --test-passphrase --token-only /dev/nvme0n1p2
 # or:
 ./tpm-fde-doctor.sh --test-unlock
 ```
 
-Only reboot once this succeeds. If it fails, the passphrase still works.
+`--token-only` never falls back to a passphrase prompt, so it is safe on a live
+root. Only reboot once this succeeds. If it fails, the passphrase still works;
+check `journalctl -b -g tpm` for the reason.
 
 ## 8. mkinitcpio ≥ 42 or firmware update
 

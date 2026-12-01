@@ -432,7 +432,7 @@ assert_contains "[info]" "-v enables verbose"
 
 reset_env; run "$SB_PATH" -V
 assert_rc 0 "-V exits 0"
-assert_contains "tpm-fde-doctor.sh 2.8" "-V prints the version"
+assert_contains "tpm-fde-doctor.sh 2.9" "-V prints the version"
 
 # ==========================================================================
 begin_test "healthy modern CachyOS (auto token, no explicit option)"
@@ -600,9 +600,14 @@ assert_contains "enabled (user mode)" "reads Secure Boot from bootctl"
 
 # ==========================================================================
 begin_test "--test-unlock success"
-reset_env; run "$SB_PATH" --test-unlock
+reset_env
+export FAKE_SUDO_MARKER="$TMPROOT/sudo-unlock"
+rm -f "$FAKE_SUDO_MARKER"
+run "$SB_PATH" --test-unlock
 assert_rc 0 "unlock test succeeds"
 assert_contains "the TPM2 token unlocked" "reports successful unlock"
+assert_file_contains "$FAKE_SUDO_MARKER" "open --test-passphrase --token-only" "uses the non-prompting token-only test"
+assert_not_contains "systemd-cryptsetup attach" "does not use the prompting attach test"
 
 # ==========================================================================
 begin_test "--test-unlock failure"

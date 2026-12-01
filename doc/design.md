@@ -113,6 +113,10 @@ the reboot into firmware setup is offered but always confirmed.
 - PCR 7 is the Secure Boot **policy** register: enabling/disabling Secure Boot or
   changing PK/KEK/db/dbx changes it. Enroll the token only with Secure Boot
   enabled in user mode, and re-enroll after key/db changes.
+- PCR 7 alone does **not** measure the initramfs or the kernel command line. An
+  attacker who can modify them may still get the key. Higher PCRs (9/11/14), a
+  UKI, `systemd-pcrlock`, or a PIN raise the bar; see
+  [threat-model.md](threat-model.md) for the limits and the debate.
 - PCR 7 is only meaningful when Secure Boot is **enabled in user mode** at
   enrollment time. Enrolling with Secure Boot off would let a rogue boot medium
   unlock the volume.

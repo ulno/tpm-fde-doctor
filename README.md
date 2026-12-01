@@ -138,6 +138,22 @@ The full recipe — including `sbctl`, `limine-mkinitcpio`/`limine-dracut`,
 recovery keys, PCR 7, verification, and mkinitcpio ≥ 42 re-enrollment — is in
 [doc/cachyos-limine-setup.md](doc/cachyos-limine-setup.md).
 
+## Security notes (read this)
+
+TPM2 + Secure Boot + PCR 7 is a real improvement over a default Linux install
+(passphrase-only, often without Secure Boot): it stops offline disk access and
+naive bootloader tampering, and it fails closed to a passphrase when the boot
+state changes. It is **not** a guarantee against a determined attacker with
+physical access and time. PCR 7 alone does not measure the initramfs or kernel
+command line; fTPM fault injection (faulTPM), DMA, cold boot, and bus sniffing
+are documented. The “any machine left alone is compromised” stance is a
+legitimate high-end threat model.
+
+See [doc/threat-model.md](doc/threat-model.md) for the honest threat model, a
+hardening ladder (PIN, PCR 9/11/14, `systemd-pcrlock`, IOMMU), and the
+communities where this is debated (Universal Blue, Fedora Discussion, Arch
+forums, CachyOS forum, LWN, BSI, faulTPM).
+
 ## Other distributions (prior art)
 
 The same problem is being solved elsewhere; it is useful context and a check on
@@ -171,6 +187,7 @@ fills.
 - [Usage and options](doc/usage.md)
 - [Fresh CachyOS + Limine setup](doc/cachyos-limine-setup.md)
 - [Troubleshooting and recovery](doc/troubleshooting.md)
+- [Threat model and critical discussion](doc/threat-model.md)
 - [Target-laptop test plan](doc/test-plan.md)
 - [References (verified 2026-12-01)](doc/references.md)
 - [Legacy files (untracked)](doc/legacy.md)

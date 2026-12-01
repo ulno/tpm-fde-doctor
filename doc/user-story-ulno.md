@@ -168,6 +168,28 @@ manual way back in.
 Had they wiped everything, the offline recovery key (if any) would have been
 the only way back in. The tool makes the safe path the obvious one.
 
+## Case 6 — the hackerspace skeptic (a fair argument, kept in perspective)
+
+At the hackerspace, a colleague says: “Any machine left alone is compromised.
+TPM or not, if I can touch it, I own it.” ulno agrees that is a valid threat
+model — with physical access and time, measured boot can be attacked at several
+layers: a modified initramfs or kernel command line when only PCR 7 is bound,
+DMA/Thunderbolt, cold boot, bus sniffing, or fTPM fault injection.
+
+They disagree with the conclusion “so it is not worth doing”. Default Linux
+today is often passphrase-only LUKS with Secure Boot off. TPM2 + Secure Boot +
+PCR 7 is a real step up for the common case — a stolen laptop or an offline
+disk — and it turns naive bootloader tampering into a passphrase prompt instead
+of a silent compromise. The doctor is explicit that this is a baseline, not a
+guarantee: [`doc/threat-model.md`](threat-model.md) lists the limits, the
+hardening ladder (PIN, PCR 9/11/14, UKI/pcrlock, IOMMU), and the community
+threads where this is debated (Universal Blue, Fedora Discussion, Arch forums,
+CachyOS forum, LWN, BSI, faulTPM).
+
+For the high-end model, ulno adds a TPM PIN or a measured-boot policy where it
+matters, and treats a machine that was out of sight as untrusted anyway.
+“Better baseline, not a guarantee” is the honest position.
+
 ## What “good” looks like
 
 - The passphrase prompt disappears on a healthy boot.

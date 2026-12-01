@@ -103,8 +103,9 @@ sudo ./tpm-fde-doctor.sh --fix    # still works (already root)
 
 **Documentation**
 - `doc/design.md`, `doc/architecture-decisions.md`, `doc/usage.md`,
-  `doc/cachyos-limine-setup.md`, `doc/troubleshooting.md`, `doc/references.md`,
-  `doc/legacy.md`, `doc/user-story-ulno.md`, and the root `TODO.md`.
+  `doc/cachyos-limine-setup.md`, `doc/troubleshooting.md`, `doc/threat-model.md`,
+  `doc/references.md`, `doc/legacy.md`, `doc/user-story-ulno.md`, and the root
+  `TODO.md`.
 
 **References**
 - See `doc/references.md` (verified 2026-12-01).

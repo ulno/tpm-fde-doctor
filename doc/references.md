@@ -71,6 +71,45 @@ is useful context for this tool:
 - Fedora Magazine, “Automatically decrypt your disk using TPM2” —
   <https://fedoramagazine.org/automatically-decrypt-your-disk-using-tpm2>
 
+## Security analysis and critical discussion
+
+Primary analyses of what TPM2-backed FDE does and does not protect against
+(summarized in [`threat-model.md`](threat-model.md)):
+
+- mjg59, “Avoiding TPM PCR fragility using Secure Boot” — the initramfs is not in
+  PCR 7 — <https://mjg59.dreamwidth.org/48897.html>
+- LWN, “Thwarting the evil maid” — <https://lwn.net/Articles/651021>
+- BSI, “Attacks against TPM 2.0-based Full Disk Encryption” (initramfs attacks,
+  CVE-2016-4484; fTPM vs dTPM) —
+  <https://www.bsi.bund.de/SharedDocs/Downloads/EN/BSI/Publications/Studies/Attacks_TPM2/Study_Attacks_TPM2.pdf?__blob=publicationFile&v=9>
+- faulTPM, “Exposing AMD fTPMs' Deepest Secrets” —
+  <https://arxiv.org/abs/2304.14717>
+- Hacker News, faulTPM discussion —
+  <https://news.ycombinator.com/item?id=35787195>
+- Information Security Stack Exchange, “Defending against an Evil Maid threat
+  model for a LUKS + TPM + Secure Boot setup” —
+  <https://security.stackexchange.com/questions/287013/defending-against-an-evil-maid-threat-model-for-a-luks-tpm-secure-boot-setup>
+
+Community threads where the trade-offs are debated:
+
+- Universal Blue Discourse, “How secure is TPM unlocking?” —
+  <https://universal-blue.discourse.group/t/how-secure-is-tpm-unlocking/11105>
+- Fedora Discussion, “Silverblue: TPM-LUKS and higher PCRs” —
+  <https://discussion.fedoraproject.org/t/silverblue-tpm-luks-and-higher-pcrs/160617>
+- Fedora Discussion, “Encryption advice for Silverblue” —
+  <https://discussion.fedoraproject.org/t/encryption-advice-for-silverblue/162810>
+- Arch Linux Forums, “Secure Boot, TPM2, LUKS, and a potential security hole in
+  the Wiki” — <https://bbs.archlinux.org/viewtopic.php?id=271423>
+- CachyOS Forum, “TPM2 + LUKS – Auto Unlock on Boot [systemd only]” —
+  <https://discuss.cachyos.org/t/tpm2-luks-auto-unlock-on-boot-systemd-only/5100>
+- CachyOS Forum, “Regarding TPM 2.0 & LUKS in Mkinitcpio >=42” —
+  <https://discuss.cachyos.org/t/regarding-tpm-2-0-luks-in-mkinitcpio-42/36218>
+- Reddit r/linuxquestions, “What's the point of an encrypted drive unlocking
+  with TPM?” —
+  <https://www.reddit.com/r/linuxquestions/comments/1con25d/whats_the_point_of_an_encrypted_drive_unlocking>
+- Reddit r/cachyos, “Limine + LUKS + TPM auto unlock” —
+  <https://www.reddit.com/r/cachyos/comments/1nh3mdz/limine_luks_tpm_auto_unlock>
+
 Note: the automatic token activation used here comes from systemd’s
 `systemd-cryptsetup` source (present since v255; verified against v262), not
 from a distribution patch. The token plugin must be present in the initramfs.

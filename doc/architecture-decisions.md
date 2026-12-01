@@ -148,9 +148,9 @@ legacy files contain hardware-specific history and destructive old commands, so
 they should not be part of the repository; the tracked summary preserves the
 review notes.
 
-### ADR-013 — Stay on Bash for the 2.x line
+### ADR-013 — Stay on Bash for the 0.2.x line
 
-**Decision.** Continue with Bash for 2.x. Revisit Python when the migration
+**Decision.** Continue with Bash for 0.2.x. Revisit Python when the migration
 triggers in `TODO.md` are met.
 
 **Why.** The tool is mostly orchestration of existing CLI tools; it is

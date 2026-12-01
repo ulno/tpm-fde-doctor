@@ -5,8 +5,9 @@
 with Limine. It reports what is ready, what is missing, and prints exact commands
 to finish the setup. It never enrolls keys, edits configs, or wipes slots.
 
-Current version: **2.9** (tested on CachyOS kernels 7.3.5, systemd 262,
-mkinitcpio 42, Limine).
+Current version: **0.2.9** (tested on CachyOS kernels 7.3.5, systemd 262,
+mkinitcpio 42, Limine). The project is pre-1.0: versions are `0.x.y`; 1.0 is
+reserved for the first public release.
 
 ## Quick start
 

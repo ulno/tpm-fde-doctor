@@ -21,7 +21,7 @@ Hibernation (suspend-to-disk) is not checked yet. Add it in a later release.
 
 ## Python migration trigger
 
-Current decision: **stay on Bash** for the 2.x line.
+Current decision: **stay on Bash** for the 0.2.x line.
 
 Revisit Python 3 (stdlib only) if any of these become true:
 

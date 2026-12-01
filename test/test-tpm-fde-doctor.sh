@@ -432,7 +432,7 @@ assert_contains "[info]" "-v enables verbose"
 
 reset_env; run "$SB_PATH" -V
 assert_rc 0 "-V exits 0"
-assert_contains "tpm-fde-doctor.sh 2.9" "-V prints the version"
+assert_contains "tpm-fde-doctor.sh 0.2.9" "-V prints the version"
 
 # ==========================================================================
 begin_test "healthy modern CachyOS (auto token, no explicit option)"

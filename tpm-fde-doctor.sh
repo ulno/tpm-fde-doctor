@@ -24,7 +24,7 @@
 set -uo pipefail
 
 PROG=${0##*/}
-VERSION=2.9
+VERSION=0.2.9
 
 DEVICE=""
 NO_SUDO=0

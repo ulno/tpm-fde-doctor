@@ -82,6 +82,10 @@ sudo ./tpm-fde-doctor.sh --fix    # still works (already root)
   the validation performed (`shellcheck -x`, assertion count).
 - Keep the message accurate to `git diff`: only changed areas, no invented files.
 
+**Versioning**
+- Pre-1.0: use `0.x.y`. Bump the patch for fixes, the minor for behavior changes;
+  reserve 1.0 for the first public release.
+
 **Limitations**
 - Targets LUKS2 + mkinitcpio/dracut + Limine/UKI; GRUB and booster are out of
   scope.
